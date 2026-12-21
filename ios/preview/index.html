@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>SPlayer · iOS 界面预览</title>
+    <style>
+      body {
+        margin: 0;
+        display: grid;
+        justify-items: center;
+        align-content: center;
+        min-height: 100dvh;
+        background: #e6e6e9;
+        color: #36363a;
+        font:
+          14px system-ui,
+          sans-serif;
+        gap: 14px;
+      }
+      header {
+        display: flex;
+        gap: 14px;
+        align-items: center;
+      }
+      button,
+      select {
+        border: none;
+        background: white;
+        padding: 8px 12px;
+        border-radius: 20px;
+        color: inherit;
+        cursor: pointer;
+        font: inherit;
+      }
+      iframe {
+        border: none;
+        border-radius: 28px;
+        box-shadow: 0 12px 50px #0002;
+        color-scheme: light;
+        background: white;
+      }
+      iframe.dark {
+        color-scheme: dark;
+      }
+      @media (max-width: 500px) {
+        header {
+          display: none;
+        }
+        iframe {
+          border-radius: 0;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <strong>SPlayer · iOS</strong>
+      <select aria-label="预览尺寸">
+        <option>320 × 568</option>
+        <option selected>390 × 844</option>
+        <option>430 × 932</option>
+        <option>844 × 390</option>
+      </select>
+      <button>深色</button>
+    </header>
+    <iframe title="iOS 界面预览" src="/ios/preview/player.html"></iframe>
+    <script type="module">
+      const frame = document.querySelector("iframe");
+      const size = document.querySelector("select");
+      const theme = document.querySelector("button");
+      /** 保留预设视口尺寸，窗口较小时等比显示 */
+      function fit() {
+        const [w, h] = size.value.split(" × ").map(Number);
+        const mobile = innerWidth <= 500;
+        frame.width = mobile ? innerWidth : w;
+        frame.height = mobile ? innerHeight : h;
+        frame.style.zoom = mobile ? 1 : Math.min(1, (innerWidth - 32) / w, (innerHeight - 56) / h);
+      }
+      size.onchange = window.onresize = fit;
+      fit();
+      theme.onclick = () => {
+        theme.textContent = frame.classList.toggle("dark") ? "浅色" : "深色";
+      };
+    </script>
+  </body>
+</html>

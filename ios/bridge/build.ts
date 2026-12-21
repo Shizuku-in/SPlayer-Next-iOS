@@ -1,6 +1,6 @@
 import { copyFile } from "node:fs/promises";
 import path from "node:path";
-import { build } from "vite";
+import { build, createServer, normalizePath, type InlineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 import UnoCSS from "unocss/vite";
 import AutoImport from "unplugin-auto-import/vite";
@@ -12,7 +12,7 @@ import { FileSystemIconLoader } from "unplugin-icons/loaders";
 /** 独立构建 WKWebView 资源，使用普通脚本以便从 App 包的 file URL 加载 */
 const root = path.resolve(import.meta.dirname, "../..");
 const outDir = path.join(root, "ios/dist/web");
-await build({
+const config: InlineConfig = {
   configFile: false,
   publicDir: false,
   plugins: [
@@ -31,18 +31,55 @@ await build({
     }),
   ],
   resolve: { alias: { "@shared": path.join(root, "shared"), "@": path.join(root, "src") } },
-  define: { "process.env.NODE_ENV": '"production"' },
-  build: {
-    target: "safari16",
-    outDir,
-    cssTarget: "safari16",
-    lib: {
-      entry: "src/mobile/main.ts",
-      name: "SPlayer",
-      formats: ["iife"],
-      fileName: () => "app.js",
-      cssFileName: "app",
+};
+
+if (process.argv.includes("--dev")) {
+  const server = await createServer({
+    ...config,
+    optimizeDeps: { entries: ["ios/preview/player.html"] },
+    server: { host: "127.0.0.1", port: 5175, strictPort: true },
+    plugins: [
+      {
+        name: "ios-preview",
+        enforce: "pre",
+        /** 仅在预览环境替换播放器依赖的原生宿主和在线音源 */
+        resolveId(id, importer) {
+          if (
+            importer?.startsWith(normalizePath(path.join(root, "ios/runtime")) + "/") &&
+            (id === "./host" || id === "./sources")
+          )
+            return normalizePath(path.join(root, "ios/preview/fixtures.ts"));
+          return null;
+        },
+        /** 首页直接进入移动端预览 */
+        configureServer(server) {
+          server.middlewares.use((req, _res, next) => {
+            if (req.url === "/") req.url = "/ios/preview/index.html";
+            next();
+          });
+        },
+      },
+      ...config.plugins!,
+    ],
+  });
+  await server.listen();
+  server.printUrls();
+} else {
+  await build({
+    ...config,
+    define: { "process.env.NODE_ENV": '"production"' },
+    build: {
+      target: "safari16",
+      outDir,
+      cssTarget: "safari16",
+      lib: {
+        entry: "src/mobile/main.ts",
+        name: "SPlayer",
+        formats: ["iife"],
+        fileName: () => "app.js",
+        cssFileName: "app",
+      },
     },
-  },
-});
-await copyFile("src/mobile/index.html", path.join(outDir, "index.html"));
+  });
+  await copyFile("src/mobile/index.html", path.join(outDir, "index.html"));
+}

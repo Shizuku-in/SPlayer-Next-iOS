@@ -40,6 +40,7 @@
     "test:native": "cargo test --workspace",
     "test:all": "pnpm test && pnpm test:native",
     "build:ios-core": "tsx ios/runtime/build.ts",
+    "dev:ios-web": "tsx ios/bridge/build.ts --dev",
     "build:ios-web": "tsx ios/bridge/build.ts",
     "test:ios": "pnpm build:ios-core && tsx ios/runtime/test.ts",
     "build:native": "tsx scripts/build-native.ts",

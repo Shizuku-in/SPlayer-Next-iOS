@@ -16,6 +16,8 @@
 
 桌面对照入口为 `src/utils/palette.ts`、`src/components/ui/{SLogo,SButton}.vue`、`src/components/list/SongList.vue`、`src/components/player/PlayerBar.vue` 和 `src/components/player/FullPlayer/layouts/standard/`。
 
+在仓库根目录运行 `pnpm dev:ios-web`，打开 <http://127.0.0.1:5175/>。预览复用移动界面和播放控制器，可切换屏幕尺寸与深浅色。曲库与播放进度为离线模拟，刷新后重置。音频、账号和系统控件需在 iOS 上验证。
+
 ## Phase 1 真机测试
 
 从 GitHub Actions 的 iOS 工作流下载 `SPlayer-unsigned.ipa`，重签后安装到 iOS 16 或更高版本。沿用验证版的应用标识。覆盖安装时保持签名团队和重签后的标识一致。

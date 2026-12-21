@@ -1,0 +1,52 @@
+import type { MobileCommand, MobileEvent } from "@shared/types/mobile";
+import { PlaybackController } from "../runtime/playback";
+import { audio, tracks } from "./fixtures";
+
+const player = new PlaybackController();
+let session = "";
+let lastCover: string | undefined;
+const page = window as Window & { splayerReceive?: (session: string, event: MobileEvent) => void };
+
+/** 替代 WKWebView 的消息端口，不加载原生凭据和在线服务 */
+function postMessage(command: MobileCommand & { page: string }) {
+  session = command.page;
+  if (command.type === "accounts") {
+    page.splayerReceive?.(session, { type: "error", message: "账号管理需在 iOS 上测试" });
+    return;
+  }
+  player.dispatch(command);
+}
+
+Object.assign(window, { webkit: { messageHandlers: { player: { postMessage } } } });
+window.addEventListener("preview", (e) => {
+  const event = (e as CustomEvent<MobileEvent>).detail;
+  if (event.type === "page")
+    for (const row of event.tracks) row.thumbnail = tracks[Number(row.id)]?.cover;
+  page.splayerReceive?.(session, event);
+  if (event.type === "state" && event.current?.entryId !== lastCover) {
+    lastCover = event.current?.entryId;
+    if (!lastCover || !event.current) return;
+    const url = tracks[Number(event.current.id)]?.cover;
+    if (url)
+      page.splayerReceive?.(session, {
+        type: "cover",
+        entryId: lastCover,
+        url,
+        sample: url,
+      });
+  }
+});
+
+let last = performance.now();
+setInterval(() => {
+  const now = performance.now();
+  if (audio.playing) {
+    audio.position += (now - last) * audio.speed;
+    player.event(
+      audio.position >= audio.duration ? "ended" : "position",
+      audio.generation,
+      audio.position,
+    );
+  }
+  last = now;
+}, 200);
