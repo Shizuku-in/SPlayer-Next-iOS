@@ -29,5 +29,24 @@ xcodegen generate --spec ios/App/project.yml
 for sdk in iphoneos iphonesimulator; do
   xcodebuild -project ios/App/SPlayerProbe.xcodeproj -scheme SPlayerProbe -sdk "$sdk" \
     -configuration Release -derivedDataPath "$PWD/ios/build/$sdk" \
-    ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO build
+    ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO \
+    CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER:-1}" build
 done
+
+# 真机与模拟器均为 arm64，打包前还需核对目标平台
+app="$PWD/ios/build/iphoneos/Build/Products/Release-iphoneos/SPlayerProbe.app"
+[[ "$(plutil -extract DTPlatformName raw "$app/Info.plist")" == iphoneos ]]
+[[ -x "$app/SPlayerProbe" && -s "$app/ios-core.bundle.js" ]]
+xcrun lipo "$app/SPlayerProbe" -verify_arch arm64
+if [[ -e "$app/embedded.mobileprovision" || -d "$app/_CodeSignature" ]] || codesign -d "$app" 2>/dev/null; then
+  echo "真机产物包含签名或描述文件，无法作为未签名 IPA 分发" >&2
+  exit 1
+fi
+
+stage=$(mktemp -d "$PWD/ios/build/ipa.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+mkdir "$stage/Payload"
+cp -R "$app" "$stage/Payload/"
+(cd "$stage" && zip -qry SPlayerProbe-unsigned.ipa Payload)
+unzip -tq "$stage/SPlayerProbe-unsigned.ipa"
+mv "$stage/SPlayerProbe-unsigned.ipa" ios/build/

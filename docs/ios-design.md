@@ -11,7 +11,7 @@
 在仓库根目录安装依赖后执行。验证应用最低运行版本为 iOS 16，暂用 SwiftUI 展示本地曲目、进度和实际输出格式。
 
 - **0A** 运行 `cargo check --locked -p audio-engine --no-default-features`。独立调用方使用 `audio_engine::playback::Playback`，桌面仍默认开启 `napi-binding`
-- **0B** 在装有 Xcode 和 XcodeGen 的 Mac 上运行 `rustup target add aarch64-apple-ios aarch64-apple-ios-sim` 和 `bash ios/build.sh`。脚本生成 XCFramework，并分别构建两个目标。用 Xcode 打开 `ios/App/SPlayerProbe.xcodeproj`，选择签名团队后运行。用「文件」拷入音乐，扫描并播放，再验证锁屏、打断和路由切换
+- **0B** 从 GitHub Actions 的 iOS 工作流下载 `SPlayerProbe-unsigned.ipa`，重签后安装。用「文件」将至少两首歌拷入「我的 iPhone」下的「SPlayer Probe」，扫描并播放，再验证锁屏连播、打断和路由切换
 - **0C** 在 Linux 上运行 `pnpm test:ios`，用真实业务包验证旧库迁移、NCM 搜索与取链、超时和取消。HTTP 使用本地测试响应，不需要账号。随后运行 `bash scripts/test-pipewire.sh --ios` 验证顺序连播与打断恢复。线上服务和真机表现需单独验证
 
 ## 进程与职责
@@ -163,7 +163,7 @@ ios/bridge/              移动端 window.api 与消息协议
 ios/App/                 XcodeGen 工程与 Swift 系统集成
 ```
 
-macOS CI 分别构建 `aarch64-apple-ios` 和 `aarch64-apple-ios-sim` 静态库，合并为 XCFramework。用 Swift 测试工程分别链接，覆盖 `ffmpeg_audio`、变速库及宿主依赖。正式打包使用真机产物、前端资源与 `ios-core.bundle.js`，输出供用户重签的未签名 `.ipa`。
+在装有 Xcode 和 XcodeGen 的 Mac 上运行 `rustup target add aarch64-apple-ios aarch64-apple-ios-sim` 和 `bash ios/build.sh`。脚本生成 XCFramework，分别链接真机和模拟器目标，仅将真机应用打包到 `ios/build/SPlayerProbe-unsigned.ipa`。也可用 Xcode 打开 `ios/App/SPlayerProbe.xcodeproj`，选择签名团队后运行。
 
 ## 实施顺序与验收
 
