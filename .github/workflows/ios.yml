@@ -2,8 +2,14 @@ name: iOS
 
 on:
   workflow_dispatch:
+    inputs:
+      full_checks:
+        description: 同时运行核心测试和 iPhone 模拟器测试
+        type: boolean
+        default: false
   push:
     branches: ["**/ios-*"]
+    paths-ignore: ["docs/**", "**/*.md", "ios/preview/**"]
   pull_request:
     paths:
       - "ios/**"
@@ -14,6 +20,8 @@ on:
       - "src/components/list/songRow.ts"
       - "src/components/ui/**"
       - "src/assets/**"
+      - "public/fonts/logo.woff2"
+      - "public/icons/logo-icon-1024x1024.png"
       - "uno.config.ts"
       - "shared/types/mobile.ts"
       - "electron/main/services/streaming/**"
@@ -22,6 +30,7 @@ on:
       - "electron/main/database/**"
       - "electron/main/apis/netease/**"
       - "Cargo.*"
+      - "package.json"
       - "pnpm-lock.yaml"
       - "scripts/test-pipewire.sh"
       - ".github/workflows/ios.yml"
@@ -29,8 +38,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ios-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   core:
+    if: github.event_name == 'pull_request' || inputs.full_checks
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -48,13 +62,14 @@ jobs:
             libasound2-dev libdbus-1-dev libpipewire-0.3-dev libpulse-dev pkg-config clang \
             pipewire pipewire-bin wireplumber dbus-daemon
       - run: pnpm install --frozen-lockfile --ignore-scripts
-      - run: cargo check --locked -p audio-engine --no-default-features
       - run: pnpm test:ios
       - run: bash scripts/test-pipewire.sh --ios
 
   link:
     runs-on: macos-15
     timeout-minutes: 45
+    env:
+      IOS_MODE: ${{ (github.event_name == 'pull_request' || inputs.full_checks) && 'test' || 'device' }}
     steps:
       - uses: actions/checkout@v6
       - uses: pnpm/action-setup@v6
@@ -64,11 +79,22 @@ jobs:
           cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+          targets: ${{ env.IOS_MODE == 'test' && 'aarch64-apple-ios,aarch64-apple-ios-sim' || 'aarch64-apple-ios' }}
+      - id: toolchain
+        run: echo "id=$({ xcodebuild -version; rustc -Vv; } | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Cache iOS runtime
+        id: runtime
+        uses: actions/cache@v5
+        with:
+          path: ios/build/SPlayerRuntime.xcframework
+          key: ios-${{ runner.arch }}-${{ env.IOS_MODE }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('Cargo.*', '.cargo/**', 'rust-toolchain*', 'native/ios-runtime/**', 'native/audio-engine/**', 'ios/build.sh') }}
       - uses: Swatinem/rust-cache@v2
+        if: steps.runtime.outputs.cache-hit != 'true'
       - run: brew install xcodegen
       - run: pnpm install --frozen-lockfile --ignore-scripts
-      - run: bash ios/build.sh
+      - run: bash ios/build.sh "$IOS_MODE"
+        env:
+          IOS_RUNTIME_CACHED: ${{ steps.runtime.outputs.cache-hit }}
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v7
         with:
@@ -76,6 +102,7 @@ jobs:
           archive: false
           if-no-files-found: error
       - name: Test app launch on iPhone simulator
+        if: env.IOS_MODE == 'test'
         run: |
           sdk=$(xcrun --sdk iphonesimulator --show-sdk-version)
           device=$(xcrun simctl list devices available -j | jq -er --arg os "iOS-${sdk//./-}" '

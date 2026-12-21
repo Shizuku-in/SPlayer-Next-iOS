@@ -90,6 +90,8 @@ children+=("$!")
 cargo test -p audio-engine --no-default-features --test playback -- --include-ignored --test-threads=1
 if [[ "${1:-}" == "--ios" ]]; then
   pnpm exec tsx ios/runtime/test.ts --audio
+  # 桌面输出采样率矩阵由 native-linux 单独验证
+  exit 0
 fi
 
 # 两组使用同一服务配置，保留每个速率的供数欠载、耗时和重建诊断。

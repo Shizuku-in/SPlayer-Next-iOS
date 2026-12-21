@@ -20,6 +20,8 @@
 
 ## Phase 1 真机测试
 
+日常推送只打真机包，原生源码和工具链未变时复用 XCFramework。PR 或手动勾选 `full_checks` 时额外运行核心与模拟器测试。
+
 从 GitHub Actions 的 iOS 工作流下载 `SPlayer-unsigned.ipa`，重签后安装到 iOS 16 或更高版本。沿用验证版的应用标识。覆盖安装时保持签名团队和重签后的标识一致。
 
 - 将音乐和同名歌词拷入「文件 → 我的 iPhone → SPlayer」，在资料库刷新。点底部播放栏打开播放页，点封面显示歌词，点歌词跳转
@@ -184,7 +186,7 @@ ios/bridge/              移动端 window.api 与消息协议
 ios/App/                 XcodeGen 工程与 Swift 系统集成
 ```
 
-在装有 Xcode 和 XcodeGen 的 Mac 上运行 `rustup target add aarch64-apple-ios aarch64-apple-ios-sim` 和 `bash ios/build.sh`。脚本生成 XCFramework，分别链接真机和模拟器目标，仅将真机应用打包到 `ios/build/SPlayer-unsigned.ipa`。也可用 Xcode 打开 `ios/App/SPlayerProbe.xcodeproj`，选择签名团队后运行。
+在装有 Xcode 和 XcodeGen 的 Mac 上运行 `rustup target add aarch64-apple-ios aarch64-apple-ios-sim` 和 `bash ios/build.sh`。脚本生成 XCFramework，分别链接真机和模拟器目标，仅将真机应用打包到 `ios/build/SPlayer-unsigned.ipa`。只需真机包时运行 `bash ios/build.sh device`。也可用 Xcode 打开 `ios/App/SPlayerProbe.xcodeproj`，选择签名团队后运行。
 
 ## 实施顺序与验收
 

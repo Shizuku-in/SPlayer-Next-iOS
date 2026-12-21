@@ -2,6 +2,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# test 模式由后续 xcodebuild test 一次完成模拟器编译和启动
+mode=${1:-all}
+case "$mode" in
+  all) sdks=(iphoneos iphonesimulator) ;;
+  device|test) sdks=(iphoneos) ;;
+  *) echo "用法: bash ios/build.sh [all|device|test]" >&2; exit 2 ;;
+esac
+
 pnpm build:ios-core
 pnpm build:ios-web
 export IPHONEOS_DEPLOYMENT_TARGET=16.0
@@ -16,23 +24,26 @@ build_runtime() {
   sysroot=$(xcrun --sdk "$sdk" --show-sdk-path)
   env "BINDGEN_EXTRA_CLANG_ARGS_${target//-/_}=--target=$triple -isysroot $sysroot" \
     cargo build --locked --release -p ios-runtime --target "$target"
+  libraries+=(-library "$CARGO_TARGET_DIR/$target/release/libios_runtime.a" -headers "$headers")
 }
 
-build_runtime aarch64-apple-ios iphoneos arm64-apple-ios16.0
-build_runtime aarch64-apple-ios-sim iphonesimulator arm64-apple-ios16.0-simulator
-mkdir -p ios/build
-rm -rf "$framework"
-xcodebuild -create-xcframework \
-  -library "$CARGO_TARGET_DIR/aarch64-apple-ios/release/libios_runtime.a" -headers "$headers" \
-  -library "$CARGO_TARGET_DIR/aarch64-apple-ios-sim/release/libios_runtime.a" -headers "$headers" \
-  -output "$framework"
+if [[ "${IOS_RUNTIME_CACHED:-}" != true || ! -s "$framework/Info.plist" ]]; then
+  libraries=()
+  build_runtime aarch64-apple-ios iphoneos arm64-apple-ios16.0
+  if [[ "$mode" != device ]]; then
+    build_runtime aarch64-apple-ios-sim iphonesimulator arm64-apple-ios16.0-simulator
+  fi
+  mkdir -p ios/build
+  rm -rf "$framework"
+  xcodebuild -create-xcframework "${libraries[@]}" -output "$framework"
+fi
 mkdir -p ios/build/Assets.xcassets/AppIcon.appiconset
 cp public/icons/logo-icon-1024x1024.png ios/build/Assets.xcassets/AppIcon.appiconset/icon.png
 cat > ios/build/Assets.xcassets/AppIcon.appiconset/Contents.json <<'JSON'
 {"images":[{"filename":"icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}
 JSON
 xcodegen generate --spec ios/App/project.yml
-for sdk in iphoneos iphonesimulator; do
+for sdk in "${sdks[@]}"; do
   xcodebuild -project ios/App/SPlayerProbe.xcodeproj -scheme SPlayerProbe -sdk "$sdk" \
     -configuration Release -derivedDataPath "$PWD/ios/build/$sdk" \
     ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO \
