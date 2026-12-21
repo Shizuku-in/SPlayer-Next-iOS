@@ -76,11 +76,11 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-          cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ env.IOS_MODE == 'test' && 'aarch64-apple-ios,aarch64-apple-ios-sim' || 'aarch64-apple-ios' }}
-      - id: toolchain
+      - name: Identify Xcode and Rust versions
+        id: toolchain
         run: echo "id=$({ xcodebuild -version; rustc -Vv; } | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Cache iOS runtime
         id: runtime
