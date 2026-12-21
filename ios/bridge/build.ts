@@ -18,7 +18,7 @@ const config: InlineConfig = {
   plugins: [
     vue(),
     UnoCSS(),
-    AutoImport({ imports: ["vue"], dts: false }),
+    AutoImport({ imports: ["vue", "@vueuse/core"], dts: false }),
     Components({
       dirs: ["src/components/ui"],
       dts: false,

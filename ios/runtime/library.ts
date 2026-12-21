@@ -1,18 +1,28 @@
 import type { PlaybackQueueItem, Track } from "@shared/types/player";
 import type { Collection, MobileCommand, MobilePage, MobileTrack } from "@shared/types/mobile";
 import { call, host } from "./host";
-import { accountStatus, searchNcm, syncServer } from "./sources";
+import { accountStatus, searchNcm, searchOnline, syncServer } from "./sources";
 
 export type Entry = PlaybackQueueItem & { entryId: string };
 type Browse = Extract<MobileCommand, { type: "browse" }>;
 
 /** 从内部固定键恢复检查点，业务数据仅通过绑定参数写入 */
 export function restore<T>(
-  key: "queue" | "progress" | "favorites" | "playlists" | "history",
+  key: "downloads" | "queue" | "progress" | "favorites" | "playlists" | "history",
   fallback: T,
 ): T {
   const row = JSON.parse(host.sql("SELECT value FROM ios_state WHERE key='" + key + "'"))[0];
   return row ? JSON.parse(row.value) : fallback;
+}
+
+/** 平台 ID 可重叠，流媒体曲目同时绑定服务器版本 */
+export function sameTrack(a: Track, b?: Track) {
+  return (
+    a.id === b?.id &&
+    a.source === b.source &&
+    a.serverId === b.serverId &&
+    a.serverRevision === b.serverRevision
+  );
 }
 
 /** Bridge 不下发原始地址、绝对路径及协议参数 */
@@ -30,6 +40,7 @@ export function summary(t: Track, entryId?: string): MobileTrack {
 
 /** 播放历史只保存每首歌最后一次实际播放，限制最近 100 条 */
 export class Library {
+  folder = { id: "", name: "" };
   favorites = restore<Track[]>("favorites", []);
   playlists = new Map(restore<[string, Track[]][]>("playlists", []));
   history = restore<Track[]>("history", []);
@@ -40,7 +51,7 @@ export class Library {
 
   /** 同一轮播放只在第一次成功出声时调用 */
   played(track: Track) {
-    this.history = [track, ...this.history.filter((t) => t.id !== track.id)].slice(0, 100);
+    this.history = [track, ...this.history.filter((t) => !sameTrack(t, track))].slice(0, 100);
     host.save("history", JSON.stringify(this.history));
   }
 
@@ -48,11 +59,11 @@ export class Library {
   collect(track: Track, name?: string) {
     if (name) {
       const list = this.playlists.get(name) ?? [];
-      if (!list.some((t) => t.id === track.id)) this.playlists.set(name, [...list, track]);
+      if (!list.some((t) => sameTrack(t, track))) this.playlists.set(name, [...list, track]);
       host.save("playlists", JSON.stringify([...this.playlists]));
     } else {
-      this.favorites = this.favorites.some((t) => t.id === track.id)
-        ? this.favorites.filter((t) => t.id !== track.id)
+      this.favorites = this.favorites.some((t) => sameTrack(t, track))
+        ? this.favorites.filter((t) => !sameTrack(t, track))
         : [track, ...this.favorites];
       host.save("favorites", JSON.stringify(this.favorites));
     }
@@ -65,7 +76,7 @@ export class Library {
   }
 
   /** 队列按当前版本分页，普通列表固定到本次扫描或搜索结果 */
-  async browse(cmd: Browse, queue: Entry[], queueRevision: number) {
+  async browse(cmd: Browse, queue: Entry[], queueRevision: number, downloads: () => Track[]) {
     this.cancel();
     const controller = (this.query = new AbortController());
     const { view, query, offset, request } = cmd;
@@ -77,8 +88,20 @@ export class Library {
       if (view !== "queue" && !offset) {
         let result: Track[];
         switch (view) {
+          case "downloads":
+            result = downloads();
+            break;
+          case "external":
+            result = this.folder.id
+              ? await call<Track[]>("scan", { folder: this.folder.id }, signal)
+              : [];
+            break;
           case "local":
             result = await call<Track[]>("scan", null, signal);
+            break;
+          case "qqmusic":
+          case "kugou":
+            result = query ? await searchOnline(view, query, signal) : [];
             break;
           case "netease":
             result = query ? await searchNcm(query, signal) : [];
@@ -131,9 +154,11 @@ export class Library {
             request,
             message: signal.aborted
               ? "请求超时"
-              : view === "streaming"
-                ? "无法读取曲库，请检查账号、地址和局域网权限"
-                : "读取失败，请刷新重试",
+              : view === "external"
+                ? "目录不可用，请重新授权"
+                : view === "streaming"
+                  ? "无法读取曲库，请检查账号、地址和局域网权限"
+                  : "读取失败，请刷新重试",
           }),
         );
     }

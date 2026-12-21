@@ -2,6 +2,13 @@ use super::*;
 use std::path::Path;
 
 fn launch(directory: &Path) -> (RuntimeHost, mpsc::Receiver<Value>) {
+    launch_with_folder(directory, None)
+}
+
+fn launch_with_folder(
+    directory: &Path,
+    access: Option<files::Access>,
+) -> (RuntimeHost, mpsc::Receiver<Value>) {
     let (tx, rx) = mpsc::channel();
     let config = Config {
         script: std::fs::read_to_string(concat!(
@@ -9,6 +16,8 @@ fn launch(directory: &Path) -> (RuntimeHost, mpsc::Receiver<Value>) {
             "/../../ios/dist/ios-core.bundle.js"
         ))
         .unwrap(),
+        cache: directory.join("Cache"),
+        access,
         database: directory.join("library.db"),
         documents: directory.to_owned(),
         notify: Arc::new(move |message| {
@@ -239,7 +248,7 @@ fn pipewire_remote_playback_and_credentials() {
         let server = json!({"id":kind,"type":kind,"name":kind,"url":origin,"username":"test","password":"fixture-only","mediaRevision":1});
         send(
             &host,
-            json!({"type":"configure","accounts":{"server":server}}),
+            json!({"type":"configure","accounts":{"server":server,"cookie":"MUSIC_U=fixture-only; __csrf=test","report":kind=="netease"}}),
         );
         wait_event(&rx, |e| e["type"] == "state");
         send(&host, browse(view, "测试"));
@@ -271,4 +280,142 @@ fn pipewire_remote_playback_and_credentials() {
     ] {
         assert!(!persisted.contains(forbidden));
     }
+}
+
+/// 选择当前页面的第一首，等待真实解码结果
+fn select_first(host: &RuntimeHost, rx: &mpsc::Receiver<Value>, view: &str, query: &str) -> Value {
+    send(host, browse(view, query));
+    let page = wait_event(rx, |e| e["type"] == "page" || e["type"] == "error");
+    assert_eq!(page["total"], 1, "{page}");
+    send(
+        host,
+        json!({"type":"select","view":view,"index":0,"revision":page["revision"]}),
+    );
+    wait_event(rx, |e| e["type"] == "state" && e["loading"] == false)
+}
+
+#[test]
+#[ignore = "使用本机网关验证两种账号的登录续期、音质与离线隔离"]
+fn pipewire_accounts_quality_and_offline() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, rx) = launch(dir.path());
+    let accounts = json!({"login":"first","qqmusic":"uin=42; qm_keyst=old","kugou":"dfid=device; userid=42; token=old","scopes":{"kugou":"A","qqmusic":"B"}});
+    send(&host, json!({"type":"configure","accounts":accounts}));
+    send(&host, json!({"type":"network","cellular":true}));
+    assert_eq!(wait_event(&rx, |e| e["cellular"] == true)["quality"], "sq");
+    for view in ["qqmusic", "kugou"] {
+        let state = select_first(&host, &rx, view, "测试");
+        assert_eq!(state["playing"], true, "{view} {state}");
+        assert_eq!(state["current"]["source"], view);
+        assert!(!state.to_string().contains("fresh"));
+        send(&host, json!({"type":"pause"}));
+        wait_event(&rx, |e| e["playing"] == false);
+        let entry = &state["current"]["entryId"];
+        for action in ["download", "cache", "clearCache"] {
+            send(&host, json!({"type":action,"entryId":entry}));
+            let status = wait_event(&rx, |e| e["type"] == "state" && e["transfer"].is_null());
+            assert_eq!(status["downloaded"], true, "{status}");
+            assert_eq!(status["cached"], action == "cache", "{status}");
+        }
+    }
+    drop(host);
+    let (host, rx) = launch(dir.path());
+    // 禁用所有可取链的登录，只有落盘的媒体可用
+    send(
+        &host,
+        json!({"type":"configure","accounts":{"scopes":{"kugou":"A","qqmusic":"other"}}}),
+    );
+    let state = select_first(&host, &rx, "downloads", "");
+    assert_eq!(state["playing"], true, "{state}");
+    assert_eq!(state["current"]["source"], "kugou");
+    send(
+        &host,
+        json!({"type":"deleteDownload","entryId":state["current"]["entryId"]}),
+    );
+    wait_event(&rx, |e| e["downloaded"] == false);
+    send(&host, browse("downloads", ""));
+    assert_eq!(wait_event(&rx, |e| e["type"] == "page")["total"], 0);
+}
+
+#[test]
+#[ignore = "验证插件取链、错误隔离和超时后的播放控制"]
+fn pipewire_plugin_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, rx) = launch(dir.path());
+    let install = |script: &str| {
+        std::fs::write(
+            dir.path().join("plugin.json"),
+            json!({"id":"test","domains":["audio.music.126.net"],"script":script}).to_string(),
+        )
+        .unwrap();
+        send(&host, json!({"type":"plugin","id":"test"}));
+    };
+    install(
+        r#"lx.on('request', ({info}) => {
+      if (typeof __splayerHost.sql !== 'undefined' || info.musicInfo.songmid !== '43') throw Error();
+      return 'https://audio.music.126.net/42'
+    }); lx.send('inited',{sources:{wy:{actions:['musicUrl'],qualitys:['320k']}}})"#,
+    );
+    let state = select_first(&host, &rx, "netease", "插件");
+    assert_eq!(state["playing"], true, "{state}");
+    send(&host, json!({"type":"pause"}));
+    wait_event(&rx, |e| e["playing"] == false);
+    install("while(true) {}");
+    send(&host, browse("netease", "正常"));
+    let page = wait_event(&rx, |e| e["type"] == "page");
+    send(
+        &host,
+        json!({"type":"select","view":"netease","index":0,"revision":page["revision"]}),
+    );
+    wait_event(&rx, |e| e["loading"] == true);
+    std::thread::sleep(Duration::from_millis(100));
+    send(&host, json!({"type":"snapshot"}));
+    assert_eq!(wait_event(&rx, |e| e["type"] == "state")["loading"], true);
+    wait_event(&rx, |e| e["playing"] == true);
+    install("new Uint8Array(32*1024*1024)");
+    let state = select_first(&host, &rx, "netease", "正常");
+    assert_eq!(state["playing"], true, "{state}");
+}
+
+#[test]
+#[ignore = "目录授权撤销后须停止旧曲目并允许恢复关联"]
+fn pipewire_directory_revocation() {
+    use std::ffi::{c_char, CStr};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static REFERENCES: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn access(id: *const c_char, path: *mut c_char, size: usize) -> bool {
+        if path.is_null() {
+            REFERENCES.fetch_sub(1, Ordering::SeqCst);
+            return true;
+        }
+        let id = unsafe { CStr::from_ptr(id) }.to_bytes_with_nul();
+        if id.len() > size {
+            return false;
+        }
+        unsafe { std::ptr::copy_nonoverlapping(id.as_ptr(), path.cast(), id.len()) };
+        REFERENCES.fetch_add(1, Ordering::SeqCst);
+        true
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let external = tempfile::tempdir().unwrap();
+    std::fs::rename(
+        fixtures::tone_file(48000, "external"),
+        external.path().join("music.wav"),
+    )
+    .unwrap();
+    let (host, rx) = launch_with_folder(dir.path(), Some(access));
+    let authorise = json!({"type":"directory","id":external.path(),"name":"测试"});
+    send(&host, authorise.clone());
+    let state = select_first(&host, &rx, "external", "");
+    assert_eq!(state["playing"], true, "{state}");
+    assert_eq!(REFERENCES.load(Ordering::SeqCst), 1);
+    send(&host, json!({"type":"favorite"}));
+    wait_event(&rx, |e| e["favorite"] == true);
+    send(&host, json!({"type":"directory","id":"","name":""}));
+    assert_eq!(wait_event(&rx, |e| e["folder"] == "")["playing"], false);
+    assert_eq!(REFERENCES.load(Ordering::SeqCst), 0);
+    send(&host, authorise);
+    let restored = select_first(&host, &rx, "external", "");
+    assert_eq!(state["current"]["id"], restored["current"]["id"]);
+    assert_eq!(restored["favorite"], true);
 }

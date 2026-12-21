@@ -17,12 +17,14 @@ unsafe fn text(input: *const c_char) -> Option<String> {
 
 /// 启动可信业务包，成功初始化后异步通知 ready
 /// # Safety
-/// 三个字符串必须以零结尾，回调在释放宿主前始终有效且不得在回调内释放宿主
+/// 传入字符串必须以零结尾，回调在释放宿主前始终有效且不得在回调内释放宿主
 #[no_mangle]
 pub unsafe extern "C" fn splayer_start(
     bundle: *const c_char,
     database: *const c_char,
     documents: *const c_char,
+    cache: *const c_char,
+    access: Option<super::files::Access>,
     notify: Option<extern "C" fn(*const c_char)>,
 ) -> *mut RuntimeHost {
     let (Some(script), Some(database), Some(documents), Some(notify)) = (
@@ -33,7 +35,12 @@ pub unsafe extern "C" fn splayer_start(
     ) else {
         return ptr::null_mut();
     };
+    let Some(cache) = (unsafe { text(cache) }) else {
+        return ptr::null_mut();
+    };
     let config = Config {
+        cache: cache.into(),
+        access,
         script,
         database: database.into(),
         documents: documents.into(),

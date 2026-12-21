@@ -1,16 +1,21 @@
 import type { Track } from "@shared/types/player";
 import type { Collection, MobileCommand, MobileMode, MobileState } from "@shared/types/mobile";
 import { call, host } from "./host";
-import { Library, restore, summary, type Entry } from "./library";
+import { Library, restore, sameTrack, summary, type Entry } from "./library";
 import {
   accountStatus,
   configure,
   fetchCover,
   fetchLyrics,
-  resolveSource,
+  scrobble,
+  setNetwork,
+  setPlugin,
+  folderId,
   type MediaSource,
   type Accounts,
 } from "./sources";
+
+import { Offline } from "./offline";
 
 interface Status {
   generation: number;
@@ -33,6 +38,9 @@ type Command =
   | { type: "cancelThumbnail"; request: string }
   | { type: "interrupt" | "checkpoint" | "route" | "detach" }
   | { type: "resume"; allowed: boolean }
+  | { type: "plugin"; id: string }
+  | { type: "network"; cellular: boolean }
+  | { type: "directory"; id: string; name: string }
   | { type: "configure"; accounts: Accounts };
 type Edit = Extract<MobileCommand, { index: number }>;
 interface Prepared {
@@ -53,6 +61,8 @@ function entry(track: Track, originId: string): Entry {
 
 /** 核心持有唯一队列，网络和音频操作提交前均核对代次 */
 export class PlaybackController {
+  private offline = new Offline();
+  private folderRevision = 0;
   private library = new Library();
   private thumbnails = new Map<string, AbortController>();
   private queue = restore<StoredQueue>("queue", {
@@ -134,8 +144,11 @@ export class PlaybackController {
       speed: this.speed,
       loading: this.loading,
       error: this.error,
-      favorite: this.library.favorites.some((t) => t.id === e?.track.id),
+      favorite: this.library.favorites.some((t) => sameTrack(t, e?.track)),
       playlists: [...this.library.playlists.keys()],
+      folder: this.library.folder.name,
+      folderRevision: this.folderRevision,
+      ...this.offline.status(e?.track),
       ...accountStatus(),
     };
     host.notify(JSON.stringify(state));
@@ -167,14 +180,20 @@ export class PlaybackController {
     const prepared: Prepared = { id: next.entryId, cancel: new AbortController() };
     this.prepared = prepared;
     const signal = prepared.cancel.signal;
-    void resolveSource(next.track, signal)
+    void this.offline
+      .resolve(next.track, signal)
       .then(async (source) => {
         if (this.prepared !== prepared) return;
         prepared.source = source;
-        if (source.path)
+        if (source.path || source.offline)
           prepared.ready = await call<boolean>(
             "prepare",
-            { path: source.path, prepared: prepared.id },
+            {
+              path: source.path,
+              folder: source.folder,
+              offline: source.offline,
+              prepared: prepared.id,
+            },
             signal,
           );
       })
@@ -210,7 +229,9 @@ export class PlaybackController {
     if (this.loading) host.stop();
     else host.pause();
     this.loading = this.loaded = this.status.playing = false;
+    scrobble.onState(false);
     if (!sameRound) {
+      scrobble.onStopped();
       void this.session?.stop();
       this.session = undefined;
       this.recorded = this.retry = false;
@@ -223,7 +244,7 @@ export class PlaybackController {
     let prepared = this.prepared?.id === next.entryId ? this.prepared : undefined;
     if (
       prepared?.source &&
-      (!prepared.source.path || prepared.ready) &&
+      ((!prepared.source.path && !prepared.source.offline) || prepared.ready) &&
       (!prepared.source.refreshAt || Date.now() < prepared.source.refreshAt)
     ) {
       this.prepared = undefined;
@@ -307,19 +328,30 @@ export class PlaybackController {
         let state: Status | undefined;
         let fresh = false;
         if (!this.loaded) {
-          const source = prepared?.source ?? (await resolveSource(e.track, signal));
+          let source =
+            prepared?.source ?? (await this.offline.resolve(e.track, signal, this.retry));
           if (epoch !== this.epoch) return;
-          state = await call<Status>(
-            "load",
-            {
-              path: source.path,
-              url: source.url,
-              streaming: source.streaming,
-              position: this.status.position,
-              prepared: prepared?.ready ? prepared.id : undefined,
-            },
-            signal,
-          );
+          const load = () =>
+            call<Status>(
+              "load",
+              {
+                path: source.path,
+                folder: source.folder,
+                offline: source.offline,
+                url: source.url,
+                streaming: source.streaming,
+                position: this.status.position,
+                prepared: prepared?.ready ? prepared.id : undefined,
+              },
+              signal,
+            );
+          try {
+            state = await load();
+          } catch (error) {
+            if (!source.offline || signal.aborted) throw error;
+            source = await this.offline.resolve(e.track, signal, true);
+            state = await load();
+          }
           if (epoch !== this.epoch) return;
           this.loaded = fresh = true;
           this.session ??= source.session;
@@ -343,7 +375,9 @@ export class PlaybackController {
         }
         this.loading = false;
         this.session?.state(this.status.playing);
+        scrobble.onState(this.status.playing);
         if (this.status.playing && !this.recorded) {
+          scrobble.onTrackLoaded(e.track, e.context, this.status.duration, true);
           this.library.played(e.track);
           this.recorded = true;
         }
@@ -355,8 +389,9 @@ export class PlaybackController {
         if (epoch !== this.epoch) return;
         this.loading = false;
         this.loaded = false;
-        this.error =
-          e.track.source === "local"
+        this.error = folderId(e.track)
+          ? "外部文件不可用，请重新授权目录"
+          : e.track.source === "local"
             ? "无法播放，请检查文件是否仍在本机"
             : "音源不可用，请检查网络或账号权限";
         this.pause();
@@ -369,6 +404,7 @@ export class PlaybackController {
     this.status.playing = false;
     host.pause();
     this.session?.state(false);
+    scrobble.onState(false);
     this.checkpoint();
     this.publish();
   }
@@ -460,16 +496,56 @@ export class PlaybackController {
         this.thumbnails.get(cmd.request)?.abort();
         this.thumbnails.delete(cmd.request);
         return;
+      case "directory":
+        this.folderRevision++;
+        this.library.folder = { id: cmd.id, name: cmd.name };
+        this.discard();
+        if (
+          this.current &&
+          folderId(this.current.track) &&
+          folderId(this.current.track) !== cmd.id
+        ) {
+          this.reset();
+          this.intent = false;
+          host.stop();
+          this.checkpoint();
+        }
+        return this.publish();
+      case "plugin":
+        setPlugin(cmd.id);
+        this.discard();
+        return this.preload();
+      case "network":
+        if (accountStatus().cellular === cmd.cellular) return;
+        setNetwork(cmd.cellular);
+        this.discard();
+        this.preload();
+        return this.publish();
+      case "cancelDownload":
+        this.offline.cancel();
+        return this.publish();
+      case "cache":
+      case "download":
+      case "deleteDownload":
+      case "clearCache":
+        if ("entryId" in cmd && cmd.entryId !== this.current?.entryId) return;
+        this.discard();
+        return void this.offline.run(cmd.type, this.current?.track, () => this.publish());
       case "configure": {
-        const { streamingChanged, ncmChanged } = configure(cmd.accounts);
+        const changed = configure(cmd.accounts);
+        this.offline.cancel();
         const source = this.current?.track.source;
         this.discard();
         if (
           (this.loaded || this.loading) &&
-          ((source === "streaming" && streamingChanged) || (source === "netease" && ncmChanged))
+          source &&
+          source !== "local" &&
+          source !== "plugin" &&
+          changed[source]
         ) {
           this.reset();
           this.intent = false;
+          host.stop();
           this.checkpoint();
         }
         this.preload();
@@ -487,7 +563,9 @@ export class PlaybackController {
       case "checkpoint":
         return this.checkpoint();
       case "browse":
-        return void this.library.browse(cmd, this.queue.entries, this.queue.revision);
+        return void this.library.browse(cmd, this.queue.entries, this.queue.revision, () =>
+          this.offline.list(),
+        );
       case "select":
       case "append":
       case "move":

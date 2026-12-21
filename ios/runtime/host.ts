@@ -5,6 +5,7 @@ declare const __splayerHost: {
   notify(json: string): void;
   sql(sql: string): string;
   exec(sql: string): void;
+  publicEncrypt(key: string, data: string, padded: boolean): string;
   random(length: number): string;
   url(input: string, base: string): string;
   now(): number;

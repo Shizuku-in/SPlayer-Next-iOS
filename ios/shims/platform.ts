@@ -1,4 +1,4 @@
-import { gunzipSync as gunzip } from "fflate";
+import { gunzipSync as gunzip, unzlibSync, decompressSync, inflateSync as raw } from "fflate";
 import { call, host } from "../runtime/host";
 
 /** 提供 NCM 请求所需的客户端信息，设备标识只在本次运行有效 */
@@ -8,11 +8,10 @@ const deviceId = Buffer.from(host.random(16), "base64").toString("hex");
 export const getDeviceId = () => deviceId;
 export const getAnonymousToken = () => "";
 
-/** 业务包只开放原生搜索和取链 */
-export function requestWithWebClient(): never {
-  throw new Error("iOS 未接入网页会话");
+/** 核心没有登录网页的脚本执行权限 */
+export function getAntiCheatTokenV3(): never {
+  throw new Error("需要网页环境");
 }
-export const getAntiCheatTokenV3 = requestWithWebClient;
 
 /** 兼容请求模块的异步退避 */
 export const setTimeout = (ms: number, _: unknown, options?: { signal?: AbortSignal }) =>
@@ -39,7 +38,8 @@ export async function fetchWithProxy(
     { url, method, headers, body, streaming },
     signal ?? undefined,
   );
-  const bytes = Buffer.from(reply.body, "base64");
+  const payload = Buffer.from(reply.body, "base64");
+  const bytes = reply.headers["content-encoding"] === "gzip" ? gunzipSync(payload) : payload;
   return {
     status: reply.status,
     ok: reply.status >= 200 && reply.status < 300,
@@ -55,5 +55,23 @@ export async function fetchWithProxy(
 }
 
 Object.assign(globalThis, {
-  fetch: (url: string, init: RequestInit = {}) => fetchWithProxy(url, init, true),
+  fetch: (url: string, init: RequestInit = {}) => {
+    const address = String(url).replace(
+      /^http:\/\/(mobilecdn|lyrics)\.kugou\.com\//,
+      "https://$1.kugou.com/",
+    );
+    return fetchWithProxy(
+      address,
+      init,
+      !/^https:\/\/(u\.y\.qq\.com|[a-z]+\.kugou\.com)\//.test(address),
+    );
+  },
 });
+
+/** 对应桌面歌词模块的三种压缩格式 */
+export const inflateSync = (data: Uint8Array) => Buffer.from(unzlibSync(data));
+export const inflateRawSync = (data: Uint8Array) => Buffer.from(raw(data));
+export const unzipSync = (data: Uint8Array) => Buffer.from(decompressSync(data));
+export const inflate = inflateSync;
+/** KG 使用 promisify(inflate) 解压歌词 */
+export const promisify = (fn: typeof inflate) => async (data: Uint8Array) => fn(data);

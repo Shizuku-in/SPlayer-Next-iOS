@@ -32,6 +32,7 @@ wave.writeUInt16LE(4, 32);
 wave.writeUInt16LE(16, 34);
 wave.write("data", 36);
 wave.writeUInt32LE(wave.length - 44, 40);
+let webReports = 0;
 const server = createServer(async (request, response) => {
   let body = "";
   for await (const chunk of request) body += chunk;
@@ -47,6 +48,68 @@ const server = createServer(async (request, response) => {
       response.setHeader("Content-Range", `bytes ${offset}-${wave.length - 1}/${wave.length}`);
     }
     response.end(wave.subarray(offset));
+  } else if (
+    remote.pathname === "/cgi-bin/musics.fcg" &&
+    remote.searchParams.get("sign")?.startsWith("zzc")
+  ) {
+    const song = {
+      id: 42,
+      mid: "qm42",
+      name: "QM 单曲",
+      interval: 1,
+      file: { media_mid: "file42" },
+    };
+    response.setHeader("Content-Encoding", "gzip");
+    response.end(
+      gzipSync(
+        JSON.stringify({ code: 0, request: { code: 0, data: { body: { item_song: [song] } } } }),
+      ),
+    );
+  } else if (remote.pathname === "/cgi-bin/musicu.fcg") {
+    const query = JSON.parse(body);
+    if (query.req_0) {
+      const filename = query.req_0.param.filename[0];
+      const ok =
+        request.headers.cookie?.includes("qm_keyst=fresh") && filename === "M500file42.mp3";
+      const midurlinfo = ok ? [{ filename, purl: "https://isure.stream.qqmusic.qq.com/42" }] : [];
+      response.end(JSON.stringify({ code: 0, req_0: { code: 0, data: { midurlinfo } } }));
+    } else {
+      const data = query.request?.method === "Login" ? { musickey: "fresh" } : {};
+      response.end(JSON.stringify({ code: 0, request: { code: 0, data } }));
+    }
+  } else if (remote.pathname === "/api/v3/search/song") {
+    response.end(
+      JSON.stringify({
+        data: { info: [{ hash: "kg42", audio_id: 42, songname: "KG 单曲", duration: 1 }] },
+      }),
+    );
+  } else if (remote.pathname === "/v5/login_by_token" && JSON.parse(body).pk?.length === 256) {
+    response.end(JSON.stringify({ status: 1, data: { token: "fresh" } }));
+  } else if (remote.pathname === "/v2/get_res_privilege/lite") {
+    response.end(JSON.stringify({ data: [] }));
+  } else if (
+    remote.pathname === "/v5/url" &&
+    remote.searchParams.get("token") === "fresh" &&
+    remote.searchParams.get("quality") === "128"
+  ) {
+    response.end(
+      JSON.stringify({ data: { url: "https://trackercdn.kugou.com/42", timelength: 1000 } }),
+    );
+  } else if (remote.pathname === "/search") {
+    response.end(JSON.stringify({ candidates: [{ id: "42", accesskey: "lyrics" }] }));
+  } else if (remote.pathname === "/download") {
+    response.end(
+      JSON.stringify({ fmt: "lrc", content: Buffer.from("[00:00.00]KG 歌词").toString("base64") }),
+    );
+  } else if (
+    remote.pathname === "/weapi/feedback/weblog" &&
+    request.headers.cookie?.includes("MUSIC_U=fixture-only") &&
+    remote.searchParams.get("csrf_token") === "test" &&
+    params.has("params") &&
+    params.get("encSecKey")?.length === 256
+  ) {
+    webReports++;
+    response.end(JSON.stringify({ code: 200 }));
   } else if (remote.pathname.endsWith("/Items/a")) {
     response.end(JSON.stringify({ Id: "a", MediaSources: [{ Id: "media-1" }] }));
   } else if (remote.pathname === "/eapi/song/lyric/v1") {
@@ -74,7 +137,10 @@ const server = createServer(async (request, response) => {
   } else if (request.url === "/eapi/search/get") {
     const search = eapiReqDecrypt(params.get("params") ?? "");
     const { s } = search?.data as { s: string };
-    const reply = JSON.stringify({ code: 200, result: { songs: [{ id: 42, name: s }] } });
+    const reply = JSON.stringify({
+      code: 200,
+      result: { songs: [{ id: s === "插件" ? 43 : 42, name: s }] },
+    });
     if (s === "延迟") setTimeout(() => response.end(reply), 300);
     else response.end(reply);
   } else if (request.url === "/api/bsr/sk/get") {
@@ -119,6 +185,8 @@ try {
     },
   );
   const [code] = await once(test, "exit");
+  if (code === 0 && process.argv.includes("--audio") && webReports !== 1)
+    throw new Error("NCM 网页会话未按预期上报一次播放开始");
   process.exitCode = code ?? 1;
 } finally {
   server.close();

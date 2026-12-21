@@ -1,3 +1,4 @@
+import type { Platform } from "@shared/types/platform";
 import type { Track } from "@shared/types/player";
 
 /** 仅预览使用的离线曲库，保留一首无封面曲目 */
@@ -53,6 +54,8 @@ export const host = {
 
 /** 用静音时钟代替原生音频设备，队列和进度仍走正式控制器 */
 export async function call(method: string, value: number | { path: string; position: number }) {
+  if (method === "lookup") return [];
+  if (["download", "deleteDownload", "clearCache"].includes(method)) return;
   if (method === "scan") return tracks;
   if (method === "prepare") return true;
   if (method === "load" && typeof value === "object") {
@@ -72,11 +75,29 @@ export async function call(method: string, value: number | { path: string; posit
   };
 }
 
-export const accountStatus = () => ({ server: "示例曲库", ncm: false, accountRevision: 0 });
-export const syncServer = async () => tracks;
-export const searchNcm = async (query: string) =>
-  tracks.filter((t) => (t.title + t.artists[0].name).toLowerCase().includes(query.toLowerCase()));
-export const resolveSource = async (t: Track) => ({ path: t.path });
+export const accountStatus = () => ({
+  server: "示例曲库",
+  signedIn: { netease: false, qqmusic: false, kugou: false },
+  accountRevision: 0,
+  quality: "hq",
+  cellular: false,
+});
+export const syncServer = async () => tracks.map((t) => ({ ...t, source: "streaming" }));
+export const searchOnline = async (source: Platform, query: string) =>
+  tracks
+    .filter((t) => (t.title + t.artists[0].name).toLowerCase().includes(query.toLowerCase()))
+    .map((t) => ({ ...t, source }));
+export const searchNcm = (query: string) => searchOnline("netease", query);
+export const resolveSource = async (t: Track) => ({
+  path: t.path,
+  url: t.source === "local" ? undefined : "preview",
+});
 export const fetchCover = async () => undefined;
-export const fetchLyrics = async () => undefined;
+export const fetchLyrics = async () => "[00:00.00]远方的风\n[00:04.00]山间微光";
 export const configure = () => accountStatus();
+export const mediaKey = (t: Track) => (t.source === "local" ? undefined : t.source + ":" + t.id);
+export const folderId = () => undefined;
+const noop = () => {};
+export const setNetwork = noop;
+export const setPlugin = noop;
+export const scrobble = { onTrackLoaded: noop, onStopped: noop, onState: noop };

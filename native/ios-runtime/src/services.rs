@@ -20,6 +20,10 @@ use url::Url;
 pub(crate) struct Services {
     pub player: Playback,
     pub documents: PathBuf,
+    pub plugin_gate: Arc<tokio::sync::Semaphore>,
+    pub folders: super::files::Folders,
+    pub cache: PathBuf,
+    pub downloads: PathBuf,
     pub client: Client,
     pub server: Arc<RwLock<Option<Url>>>,
     #[cfg(test)]
@@ -61,7 +65,7 @@ impl Services {
     }
 
     /// 同源且在配置的服务路径内才允许发送流媒体凭据
-    fn allowed(&self, url: &Url, streaming: bool) -> bool {
+    pub(crate) fn allowed(&self, url: &Url, streaming: bool) -> bool {
         if !url.username().is_empty() || url.password().is_some() {
             return false;
         }
@@ -69,7 +73,12 @@ impl Services {
             return url.scheme() == "https"
                 && url.port().is_none()
                 && url.host_str().is_some_and(|host| {
-                    host.ends_with(".music.126.net") || host.ends_with(".music.163.com")
+                    host.ends_with(".music.126.net")
+                        || host.ends_with(".music.163.com")
+                        || host.ends_with(".qqmusic.qq.com")
+                        || host == "y.gtimg.cn"
+                        || host.ends_with(".kgimg.com")
+                        || host.ends_with(".kugou.com")
                 });
         }
         self.server.read().ok().is_some_and(|server| {
@@ -92,19 +101,54 @@ impl Services {
             );
         } else {
             ensure!(
-                request.method == "POST"
-                    && url.scheme() == "https"
+                url.scheme() == "https"
+                    && url.username().is_empty()
+                    && url.password().is_none()
                     && url.port().is_none()
                     && matches!(
-                        (url.host_str(), url.path()),
-                        (Some("interfacepc.music.163.com"), "/eapi/search/get")
-                            | (Some("interfacepc.music.163.com"), "/eapi/song/lyric/v1")
-                            | (Some("interfacepc.music.163.com"), "/eapi/v3/song/detail")
-                            | (Some("interface.music.163.com"), "/api/bsr/sk/get")
+                        (request.method.as_str(), url.host_str(), url.path()),
+                        (
+                            "POST",
+                            Some("interfacepc.music.163.com"),
+                            "/eapi/search/get"
+                        ) | (
+                            "POST",
+                            Some("interfacepc.music.163.com"),
+                            "/eapi/song/lyric/v1"
+                        ) | (
+                            "POST",
+                            Some("interfacepc.music.163.com"),
+                            "/eapi/v3/song/detail"
+                        ) | ("POST", Some("interface.music.163.com"), "/api/bsr/sk/get")
                             | (
+                                "POST",
                                 Some("interface3.music.163.com"),
                                 "/xeapi/song/enhance/player/url/v1"
                             )
+                            | (
+                                "POST",
+                                Some("clientlogusf.music.163.com"),
+                                "/weapi/feedback/weblog"
+                            )
+                            | (
+                                "POST",
+                                Some("u.y.qq.com"),
+                                "/cgi-bin/musicu.fcg" | "/cgi-bin/musics.fcg"
+                            )
+                            | ("GET", Some("mobilecdn.kugou.com"), "/api/v3/search/song")
+                            | ("GET", Some("songsearch.kugou.com"), "/song_search_v2")
+                            | ("GET", Some("lyrics.kugou.com"), "/search" | "/download")
+                            | (
+                                "POST",
+                                Some("userservice.kugou.com"),
+                                "/risk/v2/r_register_dev"
+                            )
+                            | (
+                                "POST",
+                                Some("gateway.kugou.com"),
+                                "/v5/login_by_token" | "/v2/get_res_privilege/lite"
+                            )
+                            | ("GET", Some("gateway.kugou.com"), "/v5/url")
                     ),
                 "未注册的地址"
             );
@@ -114,7 +158,11 @@ impl Services {
             Some(origin) if request.streaming && url.origin() == Url::parse(origin)?.origin() => {
                 url
             }
-            Some(origin) => Url::parse(origin)?.join(url.path())?,
+            Some(origin) => {
+                let mut target = Url::parse(origin)?.join(url.path())?;
+                target.set_query(url.query());
+                target
+            }
             None => url,
         };
         let mut builder = if request.method == "POST" {
@@ -148,17 +196,6 @@ impl Services {
         )
     }
 
-    /// 将相对路径限制在 Documents，防止符号链接越界
-    fn local(&self, name: &str) -> Result<PathBuf> {
-        ensure!(Path::new(name).is_relative(), "需要相对路径");
-        let path = self.documents.join(name).canonicalize()?;
-        ensure!(
-            path.starts_with(&self.documents) && path.is_file(),
-            "无效的曲目路径"
-        );
-        Ok(path)
-    }
-
     /// 封面只交付受限的 JPEG 缩略图，不传递鉴权地址
     async fn artwork(&self, data: Value) -> Result<Value> {
         let bytes = if let Some(link) = data["url"].as_str() {
@@ -171,9 +208,10 @@ impl Services {
                 bytes.extend_from_slice(&chunk);
             }
             bytes
-        } else if let Some(name) = data["path"].as_str() {
-            let path = self.local(name)?;
+        } else if data["path"].is_string() {
+            let (path, _, scope) = self.folders.resolve(&self.documents, &data)?;
             tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
+                let _scope = scope;
                 let file = lofty::read_from_path(path)?;
                 let cover = file
                     .tags()
@@ -198,6 +236,7 @@ impl Services {
     pub async fn run(&self, method: &str, input: &str) -> Result<Value> {
         let mut lyric = None;
         match method {
+            "plugin" => return self.plugin(serde_json::from_str(input)?).await,
             "delay" => {
                 let ms: u32 = serde_json::from_str(input)?;
                 tokio::time::sleep(Duration::from_millis(ms.into())).await;
@@ -206,13 +245,52 @@ impl Services {
             "http" => return self.http(serde_json::from_str(input)?).await,
             "artwork" => return self.artwork(serde_json::from_str(input)?).await,
             "scan" => {
+                let data: Value = serde_json::from_str(input)?;
+                let folders = self.folders.clone();
                 let root = self.documents.clone();
-                return tokio::task::spawn_blocking(move || scan(&root)).await?;
+                return tokio::task::spawn_blocking(move || {
+                    if let Some(id) = data["folder"].as_str() {
+                        let (root, _scope) = folders.open(id)?;
+                        std::fs::read_dir(&root)?;
+                        scan(&root, &format!("external:{id}"))
+                    } else {
+                        scan(&root, "documents")
+                    }
+                })
+                .await?;
+            }
+            "download" => return self.transfer(serde_json::from_str(input)?).await,
+            "lookup" => {
+                let keys: Vec<String> = serde_json::from_str(input)?;
+                return Ok(json!(keys
+                    .into_iter()
+                    .filter(|k| self.offline_path(k).is_file())
+                    .collect::<Vec<_>>()));
+            }
+            "clearCache" => {
+                self.trim_cache(0)?;
+                return Ok(Value::Null);
+            }
+            "deleteDownload" => {
+                let path = self.offline_path(&serde_json::from_str::<String>(input)?);
+                if path.exists() {
+                    std::fs::remove_file(path)?;
+                }
+                return Ok(Value::Null);
             }
             "load" | "prepare" => {
                 let data: Value = serde_json::from_str(input)?;
-                let source = if let Some(name) = data["path"].as_str() {
-                    self.local(name)?.to_string_lossy().into_owned()
+                let mut scope = None;
+                let mut root = self.documents.clone();
+                let source = if let Some(key) = data["offline"].as_str() {
+                    let path = self.offline_path(key);
+                    ensure!(path.is_file(), "离线文件已失效");
+                    path.to_string_lossy().into_owned()
+                } else if data["path"].is_string() {
+                    let resolved = self.folders.resolve(&self.documents, &data)?;
+                    root = resolved.1;
+                    scope = resolved.2;
+                    resolved.0.to_string_lossy().into_owned()
                 } else {
                     let url = Url::parse(data["url"].as_str().context("缺少地址")?)?;
                     ensure!(self.allowed(&url, data["streaming"] == true), "无效的音源");
@@ -227,32 +305,37 @@ impl Services {
                 };
                 let prepared = data["prepared"].as_str().map(String::from);
                 if method == "prepare" {
-                    let task = self.player.prepare_next(
-                        prepared.context("缺少预载 ID")?,
-                        source,
-                        None,
-                        None,
-                    )?;
-                    return Ok(tokio::task::spawn_blocking(move || task.run())
-                        .await??
-                        .into());
+                    let id = prepared.context("缺少预载 ID")?;
+                    let task = self.player.prepare_next(id.clone(), source, None, None)?;
+                    let (ready, scope) =
+                        tokio::task::spawn_blocking(move || (task.run(), scope)).await?;
+                    let ready = ready?;
+                    if ready {
+                        self.folders.prepare(id, scope);
+                    }
+                    return Ok(ready.into());
                 }
                 let start = data["position"]
                     .as_f64()
                     .filter(|v| *v > 0.0)
                     .map(|v| v / 1000.0);
+                let prepared_id = prepared.clone();
                 let meta = self
                     .player
                     .load(source, false, prepared, start)
                     .await?
                     .metadata;
+                self.folders.replace(scope);
+                if let Some(id) = prepared_id {
+                    self.folders.discard(&id);
+                }
                 if data["path"].is_string() {
                     lyric = meta
                         .external_lyrics
                         .iter()
                         .find_map(|item| {
                             let path = Path::new(&item.path).canonicalize().ok()?;
-                            if !path.starts_with(&self.documents)
+                            if !path.starts_with(&root)
                                 || !path.is_file()
                                 || path.metadata().ok()?.len() > 512 * 1024
                             {
@@ -285,7 +368,7 @@ impl Services {
 }
 
 /// 以目录和相对路径作为身份，覆盖安装后不依赖旧沙盒根路径
-fn scan(root: &Path) -> Result<Value> {
+fn scan(root: &Path, prefix: &str) -> Result<Value> {
     let tracks = RefCell::new(Vec::new());
     let directory = root.to_str().context("无效的目录")?.to_owned();
     scan_directories(
@@ -302,7 +385,7 @@ fn scan(root: &Path) -> Result<Value> {
                     let name = path.to_string_lossy().into_owned();
                     tracks
                         .borrow_mut()
-                        .push(json!({"source":"local","id":format!("documents:{name}"),"path":name,
+                        .push(json!({"source":"local","id":format!("{prefix}:{name}"),"path":name,
                            "title":track.title.as_deref().or_else(||path.file_stem()?.to_str()).unwrap_or(&name),
                            "artists":track.artist.map(|artist|vec![json!({"name":artist})]).unwrap_or_default(),
                            "album":track.album.map(|album|json!({"name":album})), "duration": (track.duration*1000.0).round()}));

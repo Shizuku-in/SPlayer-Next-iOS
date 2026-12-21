@@ -7,6 +7,7 @@ import type {
   MobileState,
   MobileTrack,
 } from "@shared/types/mobile";
+import { isPlatform } from "@shared/types/platform";
 import { api } from "../../ios/bridge";
 import { setPlaying, setDuration, setSpeed, setCurrentTime } from "@/services/playback";
 
@@ -82,7 +83,11 @@ export const useMobile = defineStore("mobile", () => {
           !old ||
           (view.value === "queue" && revision !== event.queueRevision) ||
           (view.value === "favorites" && old.favorite !== event.favorite) ||
-          (["streaming", "netease"].includes(view.value) &&
+          (view.value === "external" && old.folderRevision !== event.folderRevision) ||
+          (view.value === "downloads" &&
+            (old.offlineRevision !== event.offlineRevision ||
+              old.accountRevision !== event.accountRevision)) ||
+          ((view.value === "streaming" || isPlatform(view.value)) &&
             old.accountRevision !== event.accountRevision)
         )
           browse();
@@ -108,6 +113,8 @@ export const useMobile = defineStore("mobile", () => {
         total.value = event.total;
         busy.value = false;
         return;
+      case "notice":
+        return notice(event.message);
       case "error":
         if (event.request && event.request !== request) return;
         busy.value = false;

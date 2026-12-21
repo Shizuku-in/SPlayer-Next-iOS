@@ -103,10 +103,14 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         if type == "snapshot" && page == nil { page = session }
         guard page == session else { return }
         let player = Player.shared
-        let views = ["local", "streaming", "netease", "favorites", "history", "playlist", "queue"]
+        let views = ["local", "external", "downloads", "streaming", "netease", "qqmusic", "kugou", "favorites", "history", "playlist", "queue"]
         var args: [String: Any] = [:]
         switch type {
-        case "snapshot", "play", "pause", "previous", "next", "favorite": break
+        case "snapshot", "play", "pause", "previous", "next", "favorite", "cancelDownload", "clearCache": break
+        case "folder": player.showFolder = true; return
+        case "download", "cache", "deleteDownload":
+            guard let id = body["entryId"] as? String, !id.isEmpty, id.count <= 64 else { return }
+            args["entryId"] = id
         case "accounts": player.showAccounts = true; return
         case "seek", "speed":
             let key = type == "seek" ? "position" : "speed"

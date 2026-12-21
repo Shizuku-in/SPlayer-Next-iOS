@@ -1,5 +1,8 @@
 //! Swift 与测试共用的单线程 QuickJS 宿主
 mod ffi;
+mod files;
+mod offline;
+mod plugin;
 mod services;
 
 use std::cell::RefCell;
@@ -10,7 +13,7 @@ use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context as _, Result};
 use audio_engine::playback::{Playback, PlayerEvent};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use rquickjs::{function::Func, CatchResultExt, Context, Ctx, Function, Object, Runtime};
@@ -24,6 +27,8 @@ type Notify = Arc<dyn Fn(&str) + Send + Sync>;
 struct Config {
     script: String,
     database: PathBuf,
+    cache: PathBuf,
+    access: Option<files::Access>,
     documents: PathBuf,
     notify: Notify,
     #[cfg(test)]
@@ -103,31 +108,44 @@ fn query(db: &Connection, sql: &str) -> Result<String> {
     Ok(serde_json::to_string(&result)?)
 }
 
-/// 注册同步的短查询、系统随机源、URL 解析和单调时钟
-fn utilities<'js>(ctx: &Ctx<'js>, db: Connection) -> rquickjs::Result<Object<'js>> {
+/// 仅用于现有平台请求的公钥加密，密钥长度固定为协议规定的大小
+fn public_encrypt(key: String, data: String, padded: bool) -> Result<String> {
+    use rsa::{
+        pkcs8::DecodePublicKey, traits::PublicKeyParts, BigUint, Pkcs1v15Encrypt, RsaPublicKey,
+    };
+    anyhow::ensure!(key.len() <= 512 && data.len() <= 172);
+    // 桌面端的 PEM 正文没有固定列宽，统一按 DER 读取
+    let pem = key
+        .trim()
+        .strip_prefix("-----BEGIN PUBLIC KEY-----")
+        .and_then(|s| s.strip_suffix("-----END PUBLIC KEY-----"))
+        .context("无效公钥")?;
+    let key = RsaPublicKey::from_public_key_der(
+        &STANDARD.decode(pem.split_whitespace().collect::<String>())?,
+    )?;
+    let bytes = STANDARD.decode(data)?;
+    anyhow::ensure!(key.size() == 128);
+    let out = if padded {
+        key.encrypt(&mut rand::rngs::OsRng, Pkcs1v15Encrypt, &bytes)?
+    } else {
+        let value = BigUint::from_bytes_be(&bytes);
+        anyhow::ensure!(bytes.len() == 128 && &value < key.n());
+        let result = rsa::hazmat::rsa_encrypt(&key, &value)?.to_bytes_be();
+        let mut out = vec![0; 128 - result.len()];
+        out.extend(result);
+        out
+    };
+    Ok(STANDARD.encode(out))
+}
+
+/// 无状态的公钥加密、随机源、URL 解析和时钟
+fn primitives<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Object<'js>> {
     let host = Object::new(ctx.clone())?;
-    let db = Rc::new(db);
-    let store = db.clone();
     host.set(
-        "save",
-        Func::from(move |key: String, value: String| {
-            store
-                .execute(
-                    "INSERT OR REPLACE INTO ios_state(key,value) VALUES(?1,?2)",
-                    [key, value],
-                )
-                .map(|_| ())
-                .map_err(js_error)
+        "publicEncrypt",
+        Func::from(|key: String, data: String, padded: bool| {
+            public_encrypt(key, data, padded).map_err(js_error)
         }),
-    )?;
-    let read = db.clone();
-    host.set(
-        "sql",
-        Func::from(move |sql: String| query(&read, &sql).map_err(js_error)),
-    )?;
-    host.set(
-        "exec",
-        Func::from(move |sql: String| db.execute_batch(&sql).map_err(js_error)),
     )?;
     host.set(
         "random",
@@ -151,6 +169,35 @@ fn utilities<'js>(ctx: &Ctx<'js>, db: Connection) -> rquickjs::Result<Object<'js
     Ok(host)
 }
 
+/// 凭据、数据库和播放命令仅注入可信核心
+fn utilities<'js>(ctx: &Ctx<'js>, db: Connection) -> rquickjs::Result<Object<'js>> {
+    let host = primitives(ctx)?;
+    let db = Rc::new(db);
+    let store = db.clone();
+    host.set(
+        "save",
+        Func::from(move |key: String, value: String| {
+            store
+                .execute(
+                    "INSERT OR REPLACE INTO ios_state(key,value) VALUES(?1,?2)",
+                    [key, value],
+                )
+                .map(|_| ())
+                .map_err(js_error)
+        }),
+    )?;
+    let read = db.clone();
+    host.set(
+        "sql",
+        Func::from(move |sql: String| query(&read, &sql).map_err(js_error)),
+    )?;
+    host.set(
+        "exec",
+        Func::from(move |sql: String| db.execute_batch(&sql).map_err(js_error)),
+    )?;
+    Ok(host)
+}
+
 /// 事件回调只投递消息，避免在音频线程执行 JS
 fn run(config: Config, tx: mpsc::Sender<Message>, rx: mpsc::Receiver<Message>) -> Result<()> {
     let io = tokio::runtime::Builder::new_multi_thread()
@@ -169,7 +216,16 @@ fn run(config: Config, tx: mpsc::Sender<Message>, rx: mpsc::Receiver<Message>) -
         };
         let _ = events.send(Message::Audio(kind, generation, ms));
     }));
+    let folders = files::Folders::new(config.access);
     let services = Services {
+        folders: folders.clone(),
+        plugin_gate: Arc::new(tokio::sync::Semaphore::new(1)),
+        cache: config.cache,
+        downloads: config
+            .database
+            .parent()
+            .context("缺少应用目录")?
+            .join("Downloads"),
         player: player.clone(),
         documents: config.documents.canonicalize()?,
         server: Default::default(),
@@ -198,11 +254,21 @@ fn run(config: Config, tx: mpsc::Sender<Message>, rx: mpsc::Receiver<Message>) -
         let audio = player.clone();
         host.set("pause", Func::from(move || audio.pause_immediately()))?;
         let audio = player.clone();
-        host.set("stop", Func::from(move || audio.stop()))?;
+        let current = folders.clone();
+        host.set(
+            "stop",
+            Func::from(move || {
+                audio.stop();
+                current.replace(None);
+            }),
+        )?;
         let audio = player.clone();
         host.set(
             "discard",
-            Func::from(move |id: String| audio.cancel_prepared(&id)),
+            Func::from(move |id: String| {
+                audio.cancel_prepared(&id);
+                folders.discard(&id);
+            }),
         )?;
         let config_server = services.clone();
         host.set(

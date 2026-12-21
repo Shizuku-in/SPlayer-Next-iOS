@@ -86,6 +86,7 @@ Object.assign(globalThis, {
   AbortController: Controller,
   AbortSignal: Signal,
   performance: { now: host.now },
+  setTimeout: (callback: () => void, ms: number) => void call("delay", ms).then(callback),
   TextEncoder: class {
     /** 转为 UTF-8 字节 */
     encode(value: string) {
@@ -117,7 +118,14 @@ Object.assign(globalThis, {
   },
   URLSearchParams: class {
     /** 接收协议层构造的表单对象 */
-    constructor(private values: Record<string, string> = {}) {}
+    private values: Record<string, string>;
+    constructor(values: Record<string, string> | [string, string][] = {}) {
+      this.values = Array.isArray(values) ? Object.fromEntries(values) : values;
+    }
+    /** 网关请求中的字段为单值 */
+    append(key: string, value: string) {
+      this.set(key, value);
+    }
     /** 更新单值参数 */
     set(key: string, value: string) {
       this.values[key] = String(value);

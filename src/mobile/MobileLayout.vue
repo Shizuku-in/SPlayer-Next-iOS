@@ -9,6 +9,8 @@ import Folder from "~icons/lucide/folder-open";
 import Account from "~icons/lucide/circle-user-round";
 import Refresh from "~icons/lucide/refresh-cw";
 import Plus from "~icons/lucide/plus";
+import Download from "~icons/lucide/download";
+import Drive from "~icons/lucide/hard-drive";
 import Music from "~icons/lucide/music-2";
 import Queue from "~icons/lucide/list-music";
 import Down from "~icons/lucide/chevron-down";
@@ -33,6 +35,12 @@ import {
 } from "@/utils/palette";
 
 import { useMobile, send, time } from "./store";
+import {
+  ALL_PLATFORMS,
+  PLATFORM_SHORT_NAME,
+  isPlatform,
+  type Platform,
+} from "@shared/types/platform";
 import type { Collection } from "@shared/types/mobile";
 
 /** 对无内嵌图片或过期的列表条目复用桌面缺省封面 */
@@ -75,6 +83,11 @@ watch(
 const state = computed(() => m.state);
 const track = computed(() => m.current);
 const search = ref("");
+const platform = ref<Platform>("netease");
+const platformTabs = ALL_PLATFORMS.map((key) => ({ key, label: PLATFORM_SHORT_NAME[key] }));
+const searching = computed(() => isPlatform(m.view));
+const saving = ref(false);
+const qualityNames = { sq: "标准", hq: "高品", lossless: "无损", "hi-res": "Hi-Res" };
 const name = ref("");
 const collecting = ref(false);
 const lyrics = ref(false);
@@ -89,9 +102,13 @@ const tabs = [
 const sections = [
   { view: "local", name: "本机", icon: Folder },
   { view: "favorites", name: "收藏", icon: Heart },
+  { view: "downloads", name: "下载", icon: Download },
+  { view: "external", name: "外部目录", icon: Drive },
   { view: "history", name: "最近播放", icon: History },
 ] as const;
-const tab = computed(() => tabs.find((t) => t.view === m.view) ?? tabs[0]);
+const tab = computed(() =>
+  searching.value ? tabs[1] : (tabs.find((t) => t.view === m.view) ?? tabs[0]),
+);
 const position = computed(() => seeking.value ?? m.position);
 const progress = computed(
   () => Math.min(100, (position.value / Math.max(1, state.value?.duration ?? 0)) * 100) + "%",
@@ -102,14 +119,22 @@ const labels = {
   history: "最近播放",
   playlist: "我的歌单",
   streaming: "服务器曲库",
-  netease: "NCM",
+  ...PLATFORM_SHORT_NAME,
+  downloads: "我的下载",
+  external: "外部目录",
   queue: "正在播放",
 };
 const empty = computed(() => {
   if (m.busy) return "正在读取…";
   if (m.view === "local")
     return "在「文件」中打开「我的 iPhone」，将音乐拷入 SPlayer 文件夹，再点刷新。";
-  if (m.view === "netease") return m.query ? "没有找到相关歌曲" : "输入歌名或歌手，搜索 NCM 歌曲";
+  if (searching.value)
+    return m.query
+      ? "没有找到相关歌曲"
+      : "输入歌名或歌手，搜索 " + PLATFORM_SHORT_NAME[platform.value] + " 歌曲";
+  if (m.view === "external" && !state.value?.folder)
+    return "从「文件」选择音乐文件夹，原文件保留在原处。";
+  if (m.view === "downloads") return "在播放页点下载，将歌曲保存到本机。";
   if (m.view === "streaming" && !state.value?.server) return "添加服务器，播放你的私人曲库";
   return "这里还没有歌曲";
 });
@@ -121,6 +146,7 @@ onUnmounted(() => detach?.());
 watch(
   () => m.current?.entryId,
   () => {
+    saving.value = false;
     seeking.value = undefined;
   },
 );
@@ -128,6 +154,7 @@ watch(
   () => m.player,
   (open) => {
     if (!open) {
+      saving.value = false;
       collecting.value = false;
       lyrics.value = false;
     }
@@ -138,7 +165,52 @@ watch(
 function open(view: Collection, keyword = "") {
   m.player = false;
   list.value?.scrollTo(0, 0);
-  m.browse(view, view === "netease" ? search.value.trim() : keyword);
+  m.browse(
+    isPlatform(view) ? platform.value : view,
+    isPlatform(view) ? search.value.trim() : keyword,
+  );
+}
+
+/** 切换平台沿用当前搜索词 */
+function switchPlatform(value: string) {
+  if (!isPlatform(value)) return;
+  platform.value = value;
+  open(value);
+}
+
+let start: PointerEvent | undefined;
+let swiped = false;
+/** 只在封面和迷你播放栏识别单指滑动，进度条和歌词保留原有手势 */
+function beginSwipe(event: PointerEvent) {
+  swiped = false;
+  start = event.isPrimary && event.pointerType !== "mouse" ? event : undefined;
+  if (start) (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+}
+
+/** 横滑切歌，纵滑展开或收起，短距离移动仍按点击处理 */
+function endSwipe(event: PointerEvent) {
+  if (!start || event.pointerId !== start.pointerId) return;
+  const x = event.clientX - start.clientX;
+  const y = event.clientY - start.clientY;
+  start = undefined;
+  swiped = Math.max(Math.abs(x), Math.abs(y)) > 14;
+  if (Math.abs(x) >= 54 && Math.abs(x) > Math.abs(y) * 1.5)
+    send({ type: x < 0 ? "next" : "previous" });
+  else if (Math.abs(y) >= 60 && Math.abs(y) > Math.abs(x) * 1.5) m.player = y < 0;
+}
+
+/** 触摸结束后的合成点击不能再次切换界面 */
+function tapCover(event: MouseEvent) {
+  if (event.detail && swiped) return;
+  if (m.player) lyrics.value = true;
+  else m.player = true;
+}
+
+/** 将操作绑定到当前条目，切歌后关闭旧菜单 */
+function saveAudio(type: "download" | "cache" | "deleteDownload") {
+  const entryId = track.value?.entryId;
+  if (entryId) send({ type, entryId });
+  saving.value = false;
 }
 
 /** 仅松手时提交跳转，拖动过程中不中断解码 */
@@ -168,15 +240,10 @@ function collect(value: string) {
         <button aria-label="音乐账号" @click="send({ type: 'accounts' })"><Account /></button>
       </header>
       <Transition name="route-fade" mode="out-in">
-        <section :key="m.view" ref="list" class="scroll">
+        <section :key="searching ? 'search' : m.view" ref="list" class="scroll">
           <div class="heading">
             <h1>{{ tab.name }}</h1>
-            <button
-              v-if="m.view !== 'netease'"
-              aria-label="刷新"
-              :disabled="m.busy"
-              @click="m.browse()"
-            >
+            <button v-if="!searching" aria-label="刷新" :disabled="m.busy" @click="m.browse()">
               <Refresh :class="{ spin: m.busy }" />
             </button>
           </div>
@@ -200,24 +267,45 @@ function collect(value: string) {
               {{ p }}
             </button>
           </div>
-          <form v-if="m.view === 'netease'" class="search" @submit.prevent="open('netease')">
+          <div v-if="m.view === 'external'" class="account">
+            <span>{{ state.folder || "未选择文件夹" }}</span>
+            <button @click="send({ type: 'folder' })">
+              {{ state.folder ? "重新授权" : "选择目录" }}
+            </button>
+          </div>
+          <div v-if="m.view === 'downloads'" class="account">
+            <span>{{ state.transfer || "本机离线音乐" }}</span>
+            <button v-if="state.transfer" @click="send({ type: 'cancelDownload' })">
+              取消任务
+            </button>
+            <button v-else @click="send({ type: 'clearCache' })">清空缓存</button>
+          </div>
+          <div v-if="searching" class="platform-tabs">
+            <STabs
+              :model-value="platform"
+              :tabs="platformTabs"
+              type="segment"
+              round
+              @update:model-value="switchPlatform"
+            />
+          </div>
+          <form v-if="searching" class="search" @submit.prevent="open(platform)">
             <input
               v-model="search"
               maxlength="120"
               type="search"
               enterkeyhint="search"
               placeholder="歌名、歌手"
-              aria-label="搜索 NCM"
+              :aria-label="'搜索 ' + PLATFORM_SHORT_NAME[platform]"
             />
             <button aria-label="搜索"><Search /></button>
           </form>
-          <div v-if="m.view === 'streaming' || m.view === 'netease'" class="account">
+          <div v-if="m.view === 'streaming' || searching" class="account">
             {{
               m.view === "streaming"
                 ? state.server || "尚未添加服务器"
-                : state.ncm
-                  ? "NCM · 已配置会话"
-                  : "NCM · 游客"
+                : PLATFORM_SHORT_NAME[platform] +
+                  (state.signedIn[platform] ? " · 已配置会话" : " · 游客")
             }}
             <button @click="send({ type: 'accounts' })">账号设置</button>
           </div>
@@ -257,17 +345,23 @@ function collect(value: string) {
           </div>
           <article
             v-for="(song, i) in m.tracks"
-            :key="song.entryId ?? song.id"
+            :key="song.entryId ?? song.source + ':' + song.id"
             :class="
-              songRowClass(false, m.view === 'queue' ? state.index === i : track?.id === song.id)
+              songRowClass(
+                false,
+                m.view === 'queue'
+                  ? state.index === i
+                  : track?.source === song.source && track.id === song.id,
+              )
             "
           >
             <button class="row" @click="m.edit('select', i)">
               <span class="num">
                 <IconLucideMusic
                   v-if="
-                    (m.view === 'queue' ? state.index === i : track?.id === song.id) &&
-                    state.playing
+                    (m.view === 'queue'
+                      ? state.index === i
+                      : track?.source === song.source && track.id === song.id) && state.playing
                   "
                 />
                 <template v-else>{{ i + 1 }}</template>
@@ -281,7 +375,11 @@ function collect(value: string) {
                 @error="fallback"
               />
               <span class="label">
-                <b :class="{ 'text-primary': track?.id === song.id }">{{ song.title }}</b>
+                <b
+                  :class="{ 'text-primary': track?.source === song.source && track.id === song.id }"
+                >
+                  {{ song.title }}
+                </b>
                 <small>
                   {{ song.artist || (song.source === "local" ? "本地音乐" : "未知歌手")
                   }}{{ song.album ? " · " + song.album : "" }}
@@ -310,7 +408,13 @@ function collect(value: string) {
       <footer>
         <Transition name="mini">
           <div v-if="track" class="mini">
-            <button class="row" @click="m.player = true">
+            <button
+              class="row"
+              @pointerdown="beginSwipe"
+              @pointerup="endSwipe"
+              @pointercancel="start = undefined"
+              @click="tapCover"
+            >
               <span class="mini-cover">
                 <Transition name="fade">
                   <img :key="cover" :src="cover" alt="" decoding="async" />
@@ -365,7 +469,10 @@ function collect(value: string) {
                 class="sleeve"
                 :class="{ paused: !state.playing && !state.loading }"
                 aria-label="显示歌词"
-                @click="lyrics = true"
+                @pointerdown="beginSwipe"
+                @pointerup="endSwipe"
+                @pointercancel="start = undefined"
+                @click="tapCover"
               >
                 <Transition name="fade">
                   <img :key="cover" :src="cover" alt="" decoding="async" />
@@ -453,6 +560,14 @@ function collect(value: string) {
             <component :is="lyrics ? Music : TextIcon" />
             {{ lyrics ? "封面" : "歌词" }}
           </button>
+          <button
+            v-if="track.source !== 'local'"
+            aria-label="下载与缓存"
+            :class="{ active: state.downloaded || state.cached }"
+            @click="saving = true"
+          >
+            <Download />
+          </button>
           <label>
             倍速
             <select
@@ -468,6 +583,43 @@ function collect(value: string) {
             </select>
           </label>
         </div>
+        <Transition name="drawer">
+          <div v-if="saving" class="shade" @click.self="saving = false">
+            <section class="sheet">
+              <div class="heading">
+                <h2>下载与缓存</h2>
+                <button aria-label="关闭" @click="saving = false"><Close /></button>
+              </div>
+              <p>
+                {{
+                  track.source === "streaming"
+                    ? "服务器原文件"
+                    : (state.cellular ? "蜂窝网络" : "无线局域网") +
+                      " · " +
+                      qualityNames[state.quality]
+                }}
+              </p>
+              <button v-if="state.transfer" @click="send({ type: 'cancelDownload' })">
+                <Close />
+                取消任务 · {{ state.transfer }}
+              </button>
+              <template v-else>
+                <button v-if="state.downloaded" @click="saveAudio('deleteDownload')">
+                  <Close />
+                  移除下载
+                </button>
+                <button v-else @click="saveAudio('download')">
+                  <Download />
+                  下载到本机
+                </button>
+                <button :disabled="state.cached" @click="saveAudio('cache')">
+                  <Drive />
+                  {{ state.cached ? "已缓存" : "临时缓存" }}
+                </button>
+              </template>
+            </section>
+          </div>
+        </Transition>
         <Transition name="drawer">
           <div v-if="collecting" class="shade" @click.self="collecting = false">
             <section class="sheet">

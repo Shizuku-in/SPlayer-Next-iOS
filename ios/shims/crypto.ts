@@ -1,7 +1,7 @@
-import { ecb, gcm } from "@noble/ciphers/aes.js";
+import { cbc, ecb, gcm } from "@noble/ciphers/aes.js";
 import { x25519 } from "@noble/curves/ed25519.js";
 import { hmac } from "@noble/hashes/hmac.js";
-import { md5 } from "@noble/hashes/legacy.js";
+import { md5, sha1 } from "@noble/hashes/legacy.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { host } from "../runtime/host";
 
@@ -18,8 +18,9 @@ function digest(hash: (data: Uint8Array) => Uint8Array) {
   };
 }
 
-/** 仅为现有 NCM 协议提供校验和 */
+/** 复用平台协议使用的摘要 */
 export function createHash(name: string) {
+  if (name === "sha1") return digest(sha1);
   if (name !== "md5") throw new Error("未支持的摘要算法");
   return digest(md5);
 }
@@ -34,7 +35,10 @@ export function createHmac(name: string, key: string | Uint8Array) {
 export function createCipheriv(name: string, key: Uint8Array, iv: Uint8Array) {
   let tag: Buffer | undefined;
   return {
-    update(data: Uint8Array) {
+    update(input: Uint8Array | string) {
+      const data = typeof input === "string" ? Buffer.from(input) : input;
+      if (name === "aes-" + key.length * 8 + "-cbc")
+        return Buffer.from(cbc(Buffer.from(key), Buffer.from(iv)).encrypt(data));
       if (name === "aes-128-gcm") {
         const bytes = Buffer.from(gcm(key, iv).encrypt(data));
         tag = bytes.subarray(-16);
@@ -49,7 +53,13 @@ export function createCipheriv(name: string, key: Uint8Array, iv: Uint8Array) {
 }
 
 /** 对应 NCM 响应的解码接口 */
-export function createDecipheriv(name: string, key: Uint8Array) {
+export function createDecipheriv(name: string, key: Uint8Array, iv: Uint8Array) {
+  if (name === "aes-" + key.length * 8 + "-cbc")
+    return {
+      update: (data: Uint8Array) =>
+        Buffer.from(cbc(Buffer.from(key), Buffer.from(iv)).decrypt(data)),
+      final: () => Buffer.alloc(0),
+    };
   if (name !== "aes-" + key.length * 8 + "-ecb") throw new Error("未支持的解密算法");
   return {
     update: (data: Uint8Array) => Buffer.from(ecb(key).decrypt(data)),
@@ -81,9 +91,36 @@ export function diffieHellman({
   return Buffer.from(x25519.getSharedSecret(privateKey, publicKey));
 }
 
-/** 未开放的网页协议路径应显式失败 */
-export function publicEncrypt(): never {
-  throw new Error("iOS 未接入网页协议");
+export const constants = { RSA_NO_PADDING: 3, RSA_PKCS1_PADDING: 1 };
+
+/** 使用宿主的公钥库兼容桌面协议 */
+export function publicEncrypt(options: { key: string; padding: number }, data: Buffer) {
+  return Buffer.from(
+    host.publicEncrypt(
+      options.key,
+      data.toString("base64"),
+      options.padding === constants.RSA_PKCS1_PADDING,
+    ),
+    "base64",
+  );
 }
-export const randomInt = publicEncrypt;
-export const constants = {};
+
+/** 返回协议所需的均匀随机字符索引 */
+export function randomInt(min: number, max: number) {
+  const size = max - min;
+  if (!Number.isInteger(size) || size < 1 || size > 256) throw new RangeError();
+  let n;
+  do {
+    n = randomBytes(1)[0];
+  } while (n >= 256 - (256 % size));
+  return min + (n % size);
+}
+
+/** 创建独立请求标识 */
+export function randomUUID() {
+  const b = randomBytes(16);
+  b[6] = (b[6] & 15) | 64;
+  b[8] = (b[8] & 63) | 128;
+  return b.toString("hex").replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/, "$1-$2-$3-$4-$5");
+}
+export default { createCipheriv, createHash, publicEncrypt, constants, randomBytes };

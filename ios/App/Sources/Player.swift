@@ -1,6 +1,8 @@
 import AVFoundation
 import AVKit
 import Combine
+import Network
+import UniformTypeIdentifiers
 import MediaPlayer
 import SwiftUI
 
@@ -15,6 +17,8 @@ private func receiveEvent(_ pointer: UnsafePointer<CChar>?) {
 @MainActor
 final class Player: ObservableObject {
     static let shared = Player()
+    @Published var showFolder = false
+    private let network = NWPathMonitor()
     @Published var showAccounts = false
     @Published var message = ""
     weak var bridge: WebBridge?
@@ -47,8 +51,10 @@ final class Player: ObservableObject {
             }
             let script = try String(contentsOf: url, encoding: .utf8)
             try session.setCategory(.playback, mode: .default)
+            let cache = try fs.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil,
+                                   create: true).appendingPathComponent("SPlayerAudio")
             runtime = splayer_start(script, support.appendingPathComponent("library.db").path,
-                                    documents.path, receiveEvent)
+                                    documents.path, cache.path, folderAccess, receiveEvent)
             if runtime == nil { message = "无法启动核心" } else { installCommands() }
         } catch {
             message = "初始化失败"
@@ -188,7 +194,20 @@ final class Player: ObservableObject {
         case "ready":
             ready = true
             configureAccounts()
+            send("directory", MusicDirectory.shared.descriptor)
+            send("plugin", ["id": UserDefaults.standard.string(forKey: "pluginID") ?? ""])
+            network.pathUpdateHandler = { [weak self] path in
+                let cellular = path.usesInterfaceType(.cellular)
+                DispatchQueue.main.async { self?.send("network", ["cellular": cellular]) }
+            }
+            network.start(queue: DispatchQueue(label: "ios.network"))
             send("snapshot")
+            return
+        case "credentials":
+            do { try Accounts.renew(event) } catch { message = "会话续期后未能更新钥匙串" }
+            return
+        case "reportSkipped":
+            NSLog("NCM 网页会话不可用或上报失败，已跳过本次记录")
             return
         case "state":
             updateLockScreen(event)
@@ -215,7 +234,7 @@ final class Player: ObservableObject {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = lockInfo
         case "error":
             if !ready { message = event["message"] as? String ?? "核心初始化失败" }
-        case "page", "lyric": break
+        case "page", "lyric", "notice": break
         default: return
         }
         guard active || type == "page" || type == "error" else { return }
@@ -245,6 +264,12 @@ struct SPlayerApp: App {
                 .ignoresSafeArea(.container)
                 .overlay(alignment: .topTrailing) {
                     RoutePicker().frame(width: 44, height: 44).padding(.trailing, 12).padding(.top, 6)
+                }
+                .fileImporter(isPresented: $player.showFolder, allowedContentTypes: [.folder]) { result in
+                    do {
+                        try MusicDirectory.shared.select(result.get())
+                        player.send("directory", MusicDirectory.shared.descriptor)
+                    } catch { player.message = "无法访问此目录，请重新选择" }
                 }
                 .sheet(isPresented: $player.showAccounts) { AccountSheet() }
                 .alert("SPlayer", isPresented: Binding(get: { !player.message.isEmpty }, set: { if !$0 { player.message = "" } })) {

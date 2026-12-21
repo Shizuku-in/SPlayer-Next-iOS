@@ -148,6 +148,21 @@ nav {
   opacity: 0.65;
 }
 
+.platform-tabs {
+  width: 180px;
+  margin: 0 0 14px;
+}
+.platform-tabs [role="tablist"] {
+  min-height: 48px;
+}
+.account span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.account button {
+  flex: none;
+}
 .account button,
 .active,
 .summary button {
@@ -438,6 +453,10 @@ nav button:not(.active) {
   max-height: 100%;
   aspect-ratio: 1;
 }
+.mini .row,
+.sleeve {
+  touch-action: none;
+}
 .sleeve {
   position: relative;
   width: 100%;
@@ -574,6 +593,7 @@ nav button:not(.active) {
   overflow: auto;
 }
 .sheet > button {
+  width: 100%;
   display: flex;
   justify-content: start;
   min-height: 50px;

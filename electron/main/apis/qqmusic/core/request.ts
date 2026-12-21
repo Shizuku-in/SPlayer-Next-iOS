@@ -39,6 +39,12 @@ export const getQQMusicCookies = (): Record<string, string> => {
   return userCookies;
 };
 
+/** 宿主切换登录时丢弃内存凭据，下次请求从当前账号读取 */
+export const resetQQMusicSession = (): void => {
+  userCookies = null;
+  invalidateSession();
+};
+
 /** 更新 QM cookies 并落库 */
 export const mergeQQMusicCookies = (cookies: Record<string, string>): void => {
   const current = getQQMusicCookies();
@@ -331,7 +337,7 @@ const performRefreshCredential = async (): Promise<boolean> => {
       return false;
     }
     const data = inner?.data as RefreshCredentialData | undefined;
-    if (!data?.musickey) return false;
+    if (!data?.musickey || cookies !== getQQMusicCookies()) return false;
 
     const refreshed: Record<string, string> = {
       qm_keyst: data.musickey,
