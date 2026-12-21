@@ -37,7 +37,12 @@ if (process.argv.includes("--dev")) {
   const server = await createServer({
     ...config,
     optimizeDeps: { entries: ["ios/preview/player.html"] },
-    server: { host: "127.0.0.1", port: 5175, strictPort: true },
+    server: {
+      host: "127.0.0.1",
+      port: 5175,
+      strictPort: true,
+      watch: { ignored: ["**/docs/.vitepress/dist/**", "**/ios/dist/**", "**/ios/build/**"] },
+    },
     plugins: [
       {
         name: "ios-preview",

@@ -12,6 +12,13 @@ const plain = ref("");
 let player: LyricPlayer | undefined;
 let frame = 0;
 let last = 0;
+const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+/** 随系统设置切换逐行弹簧和缩放，保留歌词对时 */
+function syncMotion() {
+  player?.setEnableSpring(!reduced.matches);
+  player?.setEnableScale(!reduced.matches);
+}
 
 /** 逐字高亮使用插值时钟，仅在歌词可见时逐帧更新 */
 function tick(now: number) {
@@ -59,7 +66,13 @@ function render() {
 onMounted(() => {
   player = new LyricPlayer();
   player.setEnableBlur(false);
-  player.setAlignPosition(0.32);
+  player.setAlignPosition(0.35);
+  player.setAlignAnchor("top");
+  player.setWordFadeWidth(0.5);
+  player.setLinePosYSpringParams({ mass: 1, damping: 15, stiffness: 100, soft: false });
+  player.setLineScaleSpringParams({ mass: 1, damping: 20, stiffness: 100, soft: false });
+  syncMotion();
+  reduced.addEventListener("change", syncMotion);
   player.getElement().style.cssText = "width:100%;height:100%";
   player.addEventListener("line-click", seek);
   mount.value?.append(player.getElement());
@@ -72,6 +85,7 @@ onMounted(() => {
 watch(() => store.lyric, render);
 watch(() => store.state?.playing, sync);
 onUnmounted(() => {
+  reduced.removeEventListener("change", syncMotion);
   document.removeEventListener("visibilitychange", sync);
   cancelAnimationFrame(frame);
   player?.removeEventListener("line-click", seek);

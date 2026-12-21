@@ -12,9 +12,9 @@
 
 - **视觉还原**必须复用标志、字标、字体、主题色板、封面取色、默认图片和图标。字号层级、圆角、边框、阴影、按钮、选中与播放状态、歌词高亮和动效与原版一致。优先共享组件和样式，依赖桌面环境的组件只替换平台逻辑
 - **移动适配**允许将侧栏改为底部导航、播放栏收成 MiniPlayer、封面和歌词分屏切换。安全区、横竖屏、手势、触控热区、系统路由选择器和锁屏控件按 iOS 适配。平台特有页面沿用同类桌面组件的风格
-- **提交前**对照桌面原版检查资料库、歌曲行、播放栏、全屏播放器及歌词中受影响的部分。覆盖浅色、深色、小屏、缺省封面和播放状态，说明必要的平台差异。桌面端样式更新时同步检查 iOS
+- **提交前**对照桌面原版检查资料库、歌曲行、播放栏、全屏播放器及歌词中受影响的部分。覆盖浅色、深色、小屏和缺省封面。实际操作展开、收起、暂停、切歌和歌词切换，核对动效与系统「减弱动态效果」下的表现。说明必要的平台差异，桌面样式更新时同步检查 iOS
 
-桌面对照入口为 `src/utils/palette.ts`、`src/components/ui/{SLogo,SButton}.vue`、`src/components/list/SongList.vue`、`src/components/player/PlayerBar.vue` 和 `src/components/player/FullPlayer/layouts/standard/`。
+桌面对照入口为 `src/utils/palette.ts`、`src/styles/transitions.css`、`src/components/ui/{SLogo,SButton}.vue`、`src/components/list/SongList.vue`、`src/components/player/PlayerBar.vue` 和 `src/components/player/FullPlayer/layouts/standard/`。
 
 在仓库根目录运行 `pnpm dev:ios-web`，打开 <http://127.0.0.1:5175/>。预览复用移动界面和播放控制器，可切换屏幕尺寸与深浅色。曲库与播放进度为离线模拟，刷新后重置。音频、账号和系统控件需在 iOS 上验证。
 
