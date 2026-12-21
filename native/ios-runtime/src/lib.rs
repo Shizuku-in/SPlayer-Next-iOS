@@ -14,7 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context as _, Result};
-use audio_engine::playback::{Playback, PlayerEvent};
+use audio_engine::playback::{AudioErrorKind, Playback, PlayerEvent};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use rquickjs::{function::Func, CatchResultExt, Context, Ctx, Function, Object, Runtime};
 use rusqlite::{types::ValueRef, Connection};
@@ -37,8 +37,8 @@ struct Config {
 
 enum Message {
     Command(String),
-    Audio(&'static str, u64, f64),
-    Complete(u32, Result<Value>),
+    Audio(&'static str, u64, f64, Option<String>),
+    Complete(u32, Result<Value, String>),
     Quit,
 }
 
@@ -207,14 +207,19 @@ fn run(config: Config, tx: mpsc::Sender<Message>, rx: mpsc::Receiver<Message>) -
     let player = Playback::new()?;
     let events = tx.clone();
     player.on_event(Arc::new(move |event, generation| {
+        let mut failure = None;
         let (kind, ms) = match event {
             PlayerEvent::Ended => ("ended", 0.0),
             PlayerEvent::Position { position, .. } => ("position", position * 1000.0),
             PlayerEvent::OutputStalled | PlayerEvent::OutputFailed => ("failure", 0.0),
-            PlayerEvent::SourceError { position, .. } => ("sourceError", position * 1000.0),
+            PlayerEvent::SourceError { position, reason } => {
+                // 只传引擎分类，诊断信息可能包含签名地址
+                failure = reason.split_once("] ").map(|(tag, _)| format!("{tag}]"));
+                ("sourceError", position * 1000.0)
+            }
             _ => return,
         };
-        let _ = events.send(Message::Audio(kind, generation, ms));
+        let _ = events.send(Message::Audio(kind, generation, ms, failure));
     }));
     let folders = files::Folders::new(config.access);
     let services = Services {
@@ -282,7 +287,19 @@ fn run(config: Config, tx: mpsc::Sender<Message>, rx: mpsc::Receiver<Message>) -
                 let sender = tx.clone();
                 let services = services.clone();
                 let task = handle.spawn(async move {
-                    let result = services.run(&method, &input).await;
+                    let result = services.run(&method, &input).await.map_err(|error| {
+                        if matches!(
+                            method.as_str(),
+                            "load" | "seek" | "play" | "rebuild" | "speed"
+                        ) {
+                            AudioErrorKind::classify(&error)
+                                .reason("")
+                                .trim_end()
+                                .to_owned()
+                        } else {
+                            "原生任务失败".to_owned()
+                        }
+                    });
                     let _ = sender.send(Message::Complete(id, result));
                 });
                 pending.borrow_mut().insert(id, task.abort_handle());
@@ -309,14 +326,16 @@ fn run(config: Config, tx: mpsc::Sender<Message>, rx: mpsc::Receiver<Message>) -
             let result = match rx.recv()? {
                 Message::Quit => break,
                 Message::Command(json) => dispatch.call::<_, ()>((json,)),
-                Message::Audio(kind, generation, ms) => audio.call((kind, generation as f64, ms)),
+                Message::Audio(kind, generation, ms, failure) => {
+                    audio.call((kind, generation as f64, ms, failure))
+                }
                 Message::Complete(id, result) => {
                     if jobs.borrow_mut().remove(&id).is_none() {
                         continue;
                     }
                     let (json, error) = match result {
-                        Ok(value) => (value.to_string(), ""),
-                        Err(_) => (String::new(), "原生任务失败"),
+                        Ok(value) => (value.to_string(), String::new()),
+                        Err(error) => (String::new(), error),
                     };
                     complete.call((id, json, error))
                 }

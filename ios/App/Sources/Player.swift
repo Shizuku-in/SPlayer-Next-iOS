@@ -27,6 +27,7 @@ final class Player: ObservableObject {
     let artwork = Artwork()
     private var currentID: String?
     private var playing = false
+    private var loading = false
     private var active = true
     private var needsUnlock = false
     private var ready = false
@@ -142,7 +143,7 @@ final class Player: ObservableObject {
         if ready { send(visible ? "snapshot" : "checkpoint") }
     }
 
-    /// 耳机、控制中心与页面共享播放命令
+    /// 取链或等待跳曲时，耳机单击与页面一样取消待播
     private func installCommands() {
         let center = MPRemoteCommandCenter.shared()
         for (command, type) in [(center.playCommand, "play"), (center.pauseCommand, "pause"),
@@ -152,7 +153,7 @@ final class Player: ObservableObject {
             command.addTarget { [weak self] _ in
                 DispatchQueue.main.async {
                     guard let self else { return }
-                    self.send(type == "toggle" ? (self.playing ? "pause" : "play") : type)
+                    self.send(type == "toggle" ? (self.playing || self.loading ? "pause" : "play") : type)
                 }
                 return .success
             }
@@ -177,6 +178,7 @@ final class Player: ObservableObject {
             currentID = id
         }
         playing = event["playing"] as? Bool ?? false
+        loading = event["loading"] as? Bool ?? false
         guard let track else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             return

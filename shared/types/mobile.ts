@@ -122,6 +122,7 @@ export interface MobileState {
   cellular: boolean;
   quality: MobileQuality;
   requestedQuality?: MobileQuality;
+  trial?: boolean;
   switching?: boolean;
   layout: MobileLayoutMode;
   effects: MobileEffects;

@@ -18,7 +18,7 @@ import {
   accountStatus,
   configure,
   fetchCover,
-  resolveSource,
+  mediaKey,
   scrobble,
   setNetwork,
   setPlugin,
@@ -28,7 +28,10 @@ import {
 } from "./sources";
 
 import { mobileSettings, preferences } from "@shared/defaults/mobile";
+import { PlaybackSources, Unavailable } from "./playbackSources";
 import { Offline } from "./offline";
+
+const URL_PRELOAD_MS = 20000;
 
 interface Status {
   generation: number;
@@ -65,7 +68,12 @@ type Edit = Extract<MobileCommand, { index: number; view: Collection }>;
 interface Prepared {
   id: string;
   cancel: AbortController;
-  source?: MediaSource;
+  key?: string;
+  quality: MobileQuality;
+  revision: number;
+  sources: PlaybackSources;
+  slot: string;
+  waiting?: boolean;
   ready?: boolean;
 }
 
@@ -115,7 +123,10 @@ export class PlaybackController {
   private prepared?: Prepared;
   private session?: MediaSource["session"];
   private recorded = false;
-  private retry = false;
+  private sources = new PlaybackSources();
+  private failures = 0;
+  private skipping = false;
+  private early?: { type: string; generation: number; position: number; reason: string };
   private lyrics = new LyricMatch();
   private requestedQuality?: MobileQuality;
   private switching = false;
@@ -198,6 +209,7 @@ export class PlaybackController {
       sleep: this.sleep,
       requestedQuality: this.requestedQuality,
       switching: this.switching,
+      trial: this.loaded && !!this.sources.current?.trial,
     };
     host.notify(JSON.stringify(state));
   }
@@ -206,34 +218,47 @@ export class PlaybackController {
   private discard() {
     if (this.prepared) {
       this.prepared.cancel.abort();
-      host.discard(this.prepared.id);
+      host.discard(this.prepared.slot);
       this.prepared = undefined;
     }
   }
 
-  /** 随机队尾在曲终时才重排，避免提前加载错误候选 */
+  /** 本地候选可以立即解码，在线链接留到最后 20 秒再取，避免长曲播完时过期 */
   private preload() {
     const { entries, mode } = this.queue;
     if (
+      !this.prefs.preloadNextTrack ||
       !this.current ||
       !this.status.playing ||
       (this.sleep && Date.now() >= this.sleep.deadline) ||
       entries.length < 2 ||
-      mode === "one" ||
-      this.prepared
+      mode === "one"
     )
       return;
+    const diskOnly = this.status.duration - this.status.position > URL_PRELOAD_MS * this.speed;
+    if (this.prepared && (!this.prepared.waiting || diskOnly)) return;
     const index = entries.indexOf(this.current) + 1;
     if (index === entries.length && mode === "shuffle") return;
     const next = entries[index % entries.length];
-    const prepared: Prepared = { id: next.entryId, cancel: new AbortController() };
+    const prepared: Prepared = {
+      id: next.entryId,
+      slot: host.random(12),
+      key: mediaKey(next.track),
+      quality: accountStatus().quality,
+      revision: this.offline.fileRevision,
+      cancel: new AbortController(),
+      sources: new PlaybackSources(),
+    };
     this.prepared = prepared;
     const signal = prepared.cancel.signal;
-    void this.offline
-      .resolve(next.track, signal)
+    void prepared.sources
+      .resolve(next.track, signal, this.offline, this.prefs.allowTrialPlay, undefined, diskOnly)
       .then(async (source) => {
         if (this.prepared !== prepared) return;
-        prepared.source = source;
+        if (!source) {
+          prepared.waiting = true;
+          return;
+        }
         if (source.path || source.offline)
           prepared.ready = await call<boolean>(
             "prepare",
@@ -241,13 +266,15 @@ export class PlaybackController {
               path: source.path,
               folder: source.folder,
               offline: source.offline,
-              prepared: prepared.id,
+              prepared: prepared.slot,
             },
             signal,
           );
+        else prepared.ready = true;
       })
       .catch(() => {
-        if (this.prepared === prepared) this.discard();
+        // 保留失败标记，避免每个进度帧都重新请求，切歌时再正常加载
+        if (this.prepared === prepared) host.discard(prepared.slot);
       });
   }
 
@@ -265,6 +292,7 @@ export class PlaybackController {
 
   /** 编辑后旧页面的行号失效 */
   private saveQueue() {
+    if (this.skipping) this.pause();
     this.discard();
     this.queue.revision++;
     host.save("queue", JSON.stringify(this.queue));
@@ -272,8 +300,10 @@ export class PlaybackController {
 
   /** 终止与当前目标冲突的任务，迟到事件不得覆盖新曲 */
   private reset(sameRound = false) {
-    this.switching = false;
+    this.switching = this.skipping = false;
+    this.early = undefined;
     this.library.tick(false);
+    if (sameRound) this.session?.state(false);
     this.epoch++;
     this.active.abort();
     this.active = new AbortController();
@@ -285,26 +315,34 @@ export class PlaybackController {
       scrobble.onStopped();
       void this.session?.stop();
       this.session = undefined;
-      this.recorded = this.retry = false;
+      this.recorded = false;
+      this.sources = new PlaybackSources();
       this.requestedQuality = undefined;
       this.lyrics.reset();
     }
   }
 
   /** 从命中的预载槽位或新音源开始一轮播放 */
-  private choose(next: Entry) {
-    let prepared = this.prepared?.id === next.entryId ? this.prepared : undefined;
+  private choose(next: Entry, automatic = false) {
+    let prepared = this.prepared;
+    const source = prepared?.sources.current;
     if (
-      prepared?.source &&
-      ((!prepared.source.path && !prepared.source.offline) || prepared.ready) &&
-      (!prepared.source.refreshAt || Date.now() < prepared.source.refreshAt)
-    ) {
+      prepared?.ready &&
+      prepared.id === next.entryId &&
+      source &&
+      prepared.key === mediaKey(next.track) &&
+      prepared.quality === accountStatus().quality &&
+      prepared.revision === this.offline.fileRevision &&
+      (source.refreshAt === undefined || Date.now() < source.refreshAt)
+    )
       this.prepared = undefined;
-    } else {
+    else {
       this.discard();
       prepared = undefined;
     }
     this.reset();
+    if (!automatic) this.failures = 0;
+    if (prepared) this.sources = prepared.sources;
     this.current = next;
     this.intent = !this.interrupted;
     this.resume = false;
@@ -320,17 +358,17 @@ export class PlaybackController {
     this.schedule("play", undefined, prepared);
   }
 
-  /** 自动曲终尊重单曲循环，显式操作始终切换曲目 */
-  private step(delta: number, ended = false) {
+  /** 曲终尊重单曲循环，跳过坏曲时保留当前顺序，避免在随机队尾重复尝试 */
+  private step(delta: number, reason: "manual" | "ended" | "skip" = "manual") {
     const { entries, mode } = this.queue;
     if (!entries.length) return;
     const index = this.current ? entries.indexOf(this.current) : -1;
-    if (ended && mode === "one" && this.current) return this.choose(this.current);
-    if (mode === "shuffle" && delta === 1 && index === entries.length - 1) {
+    if (reason === "ended" && mode === "one" && this.current) return this.choose(this.current);
+    if (reason !== "skip" && mode === "shuffle" && delta === 1 && index === entries.length - 1) {
       this.shuffle(false);
       this.saveQueue();
     }
-    this.choose(entries[(index + delta + entries.length) % entries.length]);
+    this.choose(entries[(index + delta + entries.length) % entries.length], reason === "skip");
   }
 
   /** 缩略图只进入原生缓存，歌词可以在界面重新订阅后重发 */
@@ -357,7 +395,7 @@ export class PlaybackController {
     action: "play" | "seek" | "route" | "speed",
     value?: number,
     prepared?: Prepared,
-    change?: { source: MediaSource; quality: MobileQuality },
+    change?: { sources: PlaybackSources; quality: MobileQuality },
   ) {
     const e = this.current;
     if (!e) return;
@@ -372,43 +410,41 @@ export class PlaybackController {
         let state: Status | undefined;
         let fresh = false;
         if (!this.loaded) {
-          let source =
-            change?.source ??
-            prepared?.source ??
-            (this.requestedQuality
-              ? await resolveSource(e.track, signal, false, this.requestedQuality)
-              : await this.offline.resolve(e.track, signal, this.retry));
-          if (epoch !== this.epoch) return;
-          const load = () =>
-            call<Status>(
-              "load",
-              {
-                path: source.path,
-                folder: source.folder,
-                offline: source.offline,
-                url: source.url,
-                streaming: source.streaming,
-                position: this.status.position,
-                prepared: prepared?.ready ? prepared.id : undefined,
-              },
-              signal,
-            );
-          try {
-            state = await load();
-            if (change && epoch === this.epoch) this.requestedQuality = change.quality;
-          } catch (error) {
-            if (signal.aborted || (!change && !source.offline)) throw error;
-            source = this.requestedQuality
-              ? await resolveSource(e.track, signal, false, this.requestedQuality)
-              : await this.offline.resolve(e.track, signal, !change);
-            state = await load();
-            if (change && epoch === this.epoch)
-              host.notify(JSON.stringify({ type: "notice", message: "音质切换失败，已恢复播放" }));
+          const sources = change?.sources ?? this.sources;
+          const candidate = change || prepared ? sources.current : undefined;
+          const source =
+            candidate && (candidate.refreshAt === undefined || candidate.refreshAt > Date.now())
+              ? candidate
+              : await sources.resolve(
+                  e.track,
+                  signal,
+                  this.offline,
+                  this.prefs.allowTrialPlay,
+                  change?.quality ?? this.requestedQuality,
+                );
+          signal.throwIfAborted();
+          if (!source) throw new Unavailable("暂无可用音源");
+          state = await call<Status>(
+            "load",
+            {
+              path: source.path,
+              folder: source.folder,
+              offline: source.offline,
+              url: source.url,
+              streaming: source.streaming,
+              position: this.status.position,
+              prepared: prepared && (source.path || source.offline) ? prepared.slot : undefined,
+            },
+            signal,
+          );
+          signal.throwIfAborted();
+          if (change) {
+            this.sources = sources;
+            this.requestedQuality = change.quality;
           }
-          if (epoch !== this.epoch) return;
           this.loaded = fresh = true;
           this.session ??= source.session;
-          if (!change || !this.recorded) this.metadata(e, state.lyric);
+          if (!this.recorded) this.metadata(e, state.lyric);
           if (this.speed !== 1) state = await call<Status>("speed", this.speed, signal);
         }
         if (action === "seek") {
@@ -422,6 +458,10 @@ export class PlaybackController {
           state = await call<Status>("play", null, signal);
         if (epoch !== this.epoch) return;
         if (state) this.status = state;
+        const early = this.early;
+        this.early = undefined;
+        if (early && early.generation === this.status.generation && this.intent)
+          return this.finish(early.type, early.position, early.reason);
         if (!this.intent && this.status.playing) {
           host.pause();
           this.status.playing = false;
@@ -438,16 +478,73 @@ export class PlaybackController {
         this.publish();
         this.preload();
       })
-      .catch(() => {
+      .catch((error: Error) => {
         if (epoch !== this.epoch) return;
-        this.loading = false;
-        this.loaded = false;
-        this.error = folderId(e.track)
-          ? "外部文件不可用，请重新授权目录"
-          : e.track.source === "local"
-            ? "无法播放，请检查文件是否仍在本机"
-            : "音源不可用，请检查网络或账号权限";
-        this.pause();
+        if (change && !this.loaded && error.message !== "[Device]") {
+          this.reset(true);
+          host.notify(JSON.stringify({ type: "notice", message: "音质切换失败，正在恢复播放" }));
+          this.schedule("play");
+          return;
+        }
+        this.failed(error);
+      })
+      .finally(() => {
+        if (prepared) host.discard(prepared.slot);
+      });
+  }
+
+  /** 取链、加载、定位和播放中的失败共用同一轮预算，换源不重复计数 */
+  private failed(error: Error) {
+    const track = this.current?.track;
+    if (!track) return;
+    this.discard();
+    this.reset(true);
+    this.checkpoint();
+    if (this.intent && this.sources.recover(error.message)) {
+      this.schedule("play");
+      return;
+    }
+    this.sources = new PlaybackSources();
+    const unavailable =
+      error instanceof Unavailable ||
+      (!folderId(track) &&
+        ["[SourceNotFound]", "[DecodeFailed]", "[HttpStatus:404]", "[HttpStatus:410]"].includes(
+          error.message,
+        ));
+    this.error =
+      error instanceof Unavailable
+        ? error.message
+        : error.message === "[Device]"
+          ? "播放中断，请检查输出设备"
+          : folderId(track)
+            ? "外部文件不可用，请重新授权目录"
+            : track.source === "local"
+              ? "无法播放，请检查文件是否仍在本机"
+              : "音源不可用，请检查网络或账号权限";
+    if (unavailable) this.failures++;
+    if (
+      !unavailable ||
+      !this.intent ||
+      !this.prefs.skipUnavailable ||
+      this.failures >= Math.min(5, this.queue.entries.length) ||
+      (this.sleep && Date.now() >= this.sleep.deadline)
+    ) {
+      if (this.failures >= 5) this.error = "连续 5 首无法播放，已停止自动跳过";
+      this.pause();
+      return;
+    }
+    this.error += "，即将播放下一首";
+    this.skipping = this.loading = true;
+    this.publish();
+    const signal = this.active.signal;
+    void call("delay", 1000, signal)
+      .then(() => {
+        if (signal.aborted || !this.intent) return;
+        if (this.sleep && Date.now() >= this.sleep.deadline) return this.stopForSleep();
+        this.step(1, "skip");
+      })
+      .catch(() => {
+        if (!signal.aborted) this.pause();
       });
   }
 
@@ -515,11 +612,18 @@ export class PlaybackController {
     this.switching = true;
     this.publish();
     try {
-      const source = await resolveSource(current.track, signal, false, quality);
+      const sources = new PlaybackSources();
+      await sources.resolve(
+        current.track,
+        signal,
+        this.offline,
+        this.prefs.allowTrialPlay,
+        quality,
+      );
       signal.throwIfAborted();
       this.discard();
       this.reset(true);
-      this.schedule("play", undefined, undefined, { source, quality });
+      this.schedule("play", undefined, undefined, { sources, quality });
     } catch {
       if (signal.aborted) return;
       this.switching = false;
@@ -531,6 +635,12 @@ export class PlaybackController {
   /** 手动暂停、耳机拔出均撤销自动恢复 */
   private pause() {
     this.intent = false;
+    this.discard();
+    if (this.loading) {
+      this.reset(true);
+      this.sources = new PlaybackSources();
+      this.error = "";
+    }
     this.status.playing = false;
     host.pause();
     this.session?.state(false);
@@ -669,6 +779,12 @@ export class PlaybackController {
         }
         Object.assign(this.prefs, { [key]: value });
         host.save("preferences", JSON.stringify(this.prefs));
+        if ((key === "skipUnavailable" || key === "allowTrialPlay") && this.skipping)
+          return this.pause();
+        if (key === "preloadNextTrack" || key === "allowTrialPlay") {
+          this.discard();
+          this.preload();
+        }
         if (key === "wifiOnly") return this.offline.reconcile();
         if (key === "cacheLimit") {
           this.discard();
@@ -747,6 +863,7 @@ export class PlaybackController {
         return this.publish();
       case "plugin":
         setPlugin(cmd.id);
+        if (this.skipping) return this.pause();
         this.publish();
         this.discard();
         return this.preload();
@@ -779,7 +896,7 @@ export class PlaybackController {
         const source = this.current?.track.source;
         this.discard();
         if (
-          (this.loaded || this.loading) &&
+          (this.loaded || this.loading || this.switching || this.recorded) &&
           source &&
           source !== "local" &&
           source !== "plugin" &&
@@ -870,7 +987,9 @@ export class PlaybackController {
         if (this.loaded && !this.interrupted) this.schedule("route");
         return;
       case "play":
-        if (this.interrupted) return;
+        if (this.skipping) this.pause();
+        if (this.interrupted || this.loading) return;
+        this.failures = 0;
         this.intent = true;
         return this.schedule("play");
       case "previous":
@@ -883,6 +1002,7 @@ export class PlaybackController {
           cmd.position >= 0 &&
           cmd.position <= this.status.duration
         ) {
+          if (this.skipping) this.pause();
           if (!this.loaded && !this.loading) {
             this.status.position = cmd.position;
             this.checkpoint();
@@ -900,34 +1020,42 @@ export class PlaybackController {
     }
   }
 
-  /** 过滤旧代次。网络源只从最后确认的位置重试一次 */
-  event(type: string, generation: number, position: number) {
-    if (!this.loaded || !this.status.playing || generation !== this.status.generation) return;
-    if (
-      this.sleep &&
-      Date.now() >= this.sleep.deadline &&
-      (!this.sleep.waitEnd || type === "ended")
-    )
-      return this.stopForSleep(type === "ended");
+  /** 播放结果返回前可能已经收到引擎错误，按代次归属到对应的加载 */
+  event(type: string, generation: number, position: number, reason = ""): void {
+    if (!this.loaded || !this.status.playing || generation !== this.status.generation) {
+      if (
+        this.intent &&
+        !this.skipping &&
+        (this.loading || (this.loaded && !this.status.playing)) &&
+        (type === "sourceError" || type === "failure" || type === "ended")
+      )
+        this.early = { type, generation, position, reason };
+      return;
+    }
     if (type === "position") {
+      if (this.sleep && !this.sleep.waitEnd && Date.now() >= this.sleep.deadline)
+        return this.stopForSleep();
+      if (position > this.status.position) this.failures = 0;
       this.status.position = position;
+      if (this.prepared?.waiting && this.status.duration - position <= URL_PRELOAD_MS * this.speed)
+        this.preload();
       this.session?.position(position);
       if (host.now() - this.lastSave >= 10000) this.checkpoint();
       if (host.now() - this.lastFrame >= 200) {
         this.lastFrame = host.now();
         host.notify(JSON.stringify({ type, position, generation }));
       }
-    } else if (type === "ended" && this.intent) this.step(1, true);
-    else if (type === "sourceError" && !this.retry && this.current?.track.source !== "local") {
-      this.retry = true;
-      this.discard();
-      this.status.position = position;
-      this.reset(true);
-      this.schedule("play");
-    } else if (type === "failure" || type === "sourceError") {
-      this.loaded = false;
-      this.error = "播放中断，请检查音源或输出设备后重试";
-      this.pause();
+    } else this.finish(type, position, reason);
+  }
+
+  /** 仅处理已归属到本曲的终止事件，定时关闭优先于自动接续 */
+  private finish(type: string, position: number, reason: string) {
+    if (this.sleep && Date.now() >= this.sleep.deadline) return this.stopForSleep(type === "ended");
+    if (type === "ended" && this.intent) this.step(1, "ended");
+    else if (type === "failure" || type === "sourceError") {
+      if (type === "sourceError" && Number.isFinite(position) && position >= 0)
+        this.status.position = position;
+      this.failed(new Error(type === "failure" ? "[Device]" : reason));
     }
   }
 }

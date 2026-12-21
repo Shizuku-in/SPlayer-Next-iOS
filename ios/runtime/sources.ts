@@ -186,6 +186,8 @@ export interface MediaSource {
   path?: string;
   url?: string;
   streaming?: boolean;
+  sessionId?: string;
+  plugin?: boolean;
   refreshAt?: number;
   trial?: boolean;
   offline?: string;
@@ -196,25 +198,32 @@ export interface MediaSource {
 export async function resolveSource(
   track: Track,
   signal: AbortSignal,
-  download = false,
-  quality?: MobileQuality,
-): Promise<MediaSource> {
+  options: {
+    download?: boolean;
+    quality?: MobileQuality;
+    skipPlugin?: boolean;
+    sessionId?: string;
+    refreshSession?: boolean;
+  } = {},
+): Promise<MediaSource | undefined> {
+  const { download, quality } = options;
   if (track.source === "local") return { path: track.path, folder: folderId(track) };
   if (track.source === "streaming") {
+    if (options.refreshSession && track.serverId) invalidateStreamingSession(track.serverId);
     const { config, adapter } = await streaming(signal, track);
     if (download)
       return { url: await adapter.getDownloadUrl(config, track.originalId!), streaming: true };
-    const sessionId = Buffer.from(host.random(16), "base64").toString("hex");
+    const sessionId = options.sessionId ?? Buffer.from(host.random(16), "base64").toString("hex");
     const trackId = track.originalId!;
     const { url, mediaSourceId } = await adapter.preparePlayback(config, trackId, sessionId);
     const session = new StreamingPlaybackSession(
       { trackId, mediaSourceId, sessionId, durationMs: track.duration },
       (report) => adapter.reportPlayback({ ...config, signal: undefined }, report).catch(() => {}),
     );
-    return { url, streaming: true, session, refreshAt: Date.now() + 60000 };
+    return { url, streaming: true, sessionId, session, refreshAt: Date.now() + 60000 };
   }
   const level = quality ?? accountStatus().quality;
-  if (plugin && !download && isPlatform(track.source)) {
+  if (plugin && !options.skipPlugin && !download && isPlatform(track.source)) {
     const source = { netease: "wy", qqmusic: "tx", kugou: "kg" }[track.source];
     try {
       const url = await call<string>(
@@ -238,7 +247,7 @@ export async function resolveSource(
         },
         AbortSignal.any([signal, pluginRequest.signal, AbortSignal.timeout(5000)]),
       );
-      return { url, refreshAt: Date.now() + 60000 };
+      return { url, plugin: true, refreshAt: Date.now() + 60000 };
     } catch {
       signal.throwIfAborted();
     }
@@ -250,7 +259,7 @@ export async function resolveSource(
   const item = (
     body.data as { id: number; url?: string; expi?: number; freeTrialInfo?: unknown }[]
   )?.[0];
-  if (!item?.url || String(item.id) !== track.id) throw new Error("暂无音源");
+  if (!item?.url || String(item.id) !== track.id) return;
   return {
     trial: !!item.freeTrialInfo,
     url: item.url.replace(/^http:/, "https:"),

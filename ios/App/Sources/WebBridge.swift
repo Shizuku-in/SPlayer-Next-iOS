@@ -120,7 +120,8 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         case "servers": player.showServers = true; return
         case "preference":
             guard let key = body["key"] as? String, let value = body["value"],
-                  ["themeMode", "lyricSize", "haptics", "showLyricInBar", "wifiOnly", "cacheLimit", "downloadQuality"].contains(key),
+                  ["themeMode", "lyricSize", "haptics", "showLyricInBar", "wifiOnly", "cacheLimit", "downloadQuality",
+                   "preloadNextTrack", "allowTrialPlay", "skipUnavailable"].contains(key),
                   value is NSNumber || (value as? String).map({ $0.count < 20 }) == true else { return }
             args = ["key": key, "value": value]
         case "transfer":

@@ -19,6 +19,7 @@
 }
 * {
   box-sizing: border-box;
+  touch-action: manipulation;
 }
 body,
 h1,
@@ -43,7 +44,6 @@ select {
   min-height: 44px;
   min-width: 44px;
   cursor: pointer;
-  touch-action: manipulation;
 }
 button {
   display: inline-flex;
@@ -196,8 +196,7 @@ h2 {
   background: var(--tint);
 }
 .chips svg,
-.summary svg,
-.options svg {
+.summary svg {
   width: 17px;
   height: 17px;
 }
@@ -440,12 +439,11 @@ nav button:not(.active) {
   padding: 0 12px;
   margin: 0 min(-22px, -6vw);
 }
-.full .bar strong,
+.full .bar > :first-child {
+  margin-right: auto;
+}
 .full .bar .handle {
   flex: 1;
-  text-align: center;
-  font-size: 15px;
-  letter-spacing: 0;
   margin-left: 44px;
 }
 .canvas {
@@ -574,13 +572,13 @@ nav button:not(.active) {
   margin: 1.5vh 0;
 }
 .options {
-  font-size: 14px;
   min-height: 52px;
 }
 .options svg {
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
 }
+.options label,
 .options .output {
   width: 44px;
   height: 44px;
@@ -599,18 +597,23 @@ nav button:not(.active) {
   justify-self: start;
 }
 .options label {
+  position: relative;
   justify-self: end;
 }
-.options [aria-pressed="true"] {
+.options [aria-pressed="true"],
+.options .active {
   color: var(--ink);
 }
-.options label {
-  display: flex;
-  gap: 7px;
-  align-items: center;
+.options label:has(:focus-visible) {
+  outline: 2px solid currentColor;
+  border-radius: 50%;
 }
 .options select {
-  font-weight: 600;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
 }
 .lyrics {
   position: absolute;

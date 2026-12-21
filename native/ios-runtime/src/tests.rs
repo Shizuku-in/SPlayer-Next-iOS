@@ -423,6 +423,11 @@ fn pipewire_queue_and_interruption_intent() {
     std::fs::rename(tone, dir.path().join("b.wav")).unwrap();
     std::fs::write(dir.path().join("a.lrc"), "[00:00.00]测试歌词").unwrap();
     let (host, rx) = launch(dir.path());
+    send(
+        &host,
+        json!({"type":"preference","key":"preloadNextTrack","value":true}),
+    );
+    wait_event(&rx, |e| e["preferences"]["preloadNextTrack"] == true);
     send(&host, browse("local", ""));
     let page = receive(&rx);
     assert_eq!(page["tracks"].as_array().unwrap().len(), 2);
@@ -564,6 +569,80 @@ fn select_first(host: &RuntimeHost, rx: &mpsc::Receiver<Value>, view: &str, quer
     wait_event(rx, |e| e["type"] == "state" && e["loading"] == false)
 }
 
+/// 错误按引擎代次归属，同曲重取链接只保留一轮统计
+#[test]
+#[ignore = "使用隔离音频输出和本机 HTTP 协议服务"]
+fn pipewire_expired_link_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, rx) = launch(dir.path());
+    let first = select_first(&host, &rx, "netease", "正常");
+    let fail = |state: &Value| {
+        host.tx
+            .send(Message::Audio(
+                "sourceError",
+                state["generation"].as_u64().unwrap(),
+                320.0,
+                Some("[HttpStatus:403]".to_owned()),
+            ))
+            .unwrap();
+    };
+    fail(&first);
+    let recovered = wait_event(&rx, |e| e["playing"] == true);
+    assert_eq!(recovered["current"]["entryId"], first["current"]["entryId"]);
+    assert_ne!(recovered["generation"], first["generation"]);
+    assert!(
+        (recovered["position"].as_f64().unwrap() - 320.0).abs() < 30.0,
+        "{recovered}"
+    );
+    fail(&first);
+    send(&host, json!({"type":"snapshot"}));
+    let state = wait_event(&rx, |e| e["type"] == "state");
+    assert_eq!(state["playing"], true, "{state}");
+    fail(&recovered);
+    let stopped = wait_event(&rx, |e| e["type"] == "state");
+    assert_eq!(stopped["loading"], false, "{stopped}");
+    assert_eq!(stopped["playing"], false);
+    assert_eq!(stopped["position"], 320.0);
+    send(&host, browse("stats", ""));
+    assert_eq!(
+        wait_event(&rx, |e| e["type"] == "page")["stats"]["plays"],
+        1
+    );
+}
+
+/// 暂停撤销待执行的跳曲，手动重试后可继续到下一首
+#[test]
+#[ignore = "使用隔离音频输出和本机 HTTP 协议服务"]
+fn pipewire_skip_intent() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, rx) = launch(dir.path());
+    send(&host, browse("netease", "接力"));
+    let page = wait_event(&rx, |e| e["type"] == "page");
+    send(
+        &host,
+        json!({"type":"select","view":"netease","index":0,"revision":page["revision"]}),
+    );
+    wait_event(&rx, |e| e["loading"] == true && e["error"] != "");
+    send(&host, json!({"type":"pause"}));
+    let paused = wait_event(&rx, |e| e["loading"] == false);
+    assert_eq!(paused["index"], 0);
+    std::thread::sleep(Duration::from_millis(1100));
+    send(&host, json!({"type":"snapshot"}));
+    let state = wait_event(&rx, |e| e["type"] == "state");
+    assert_eq!(state["index"], 0, "{state}");
+    assert_eq!(state["playing"], false);
+    send(&host, json!({"type":"play"}));
+    assert_eq!(wait_event(&rx, |e| e["playing"] == true)["index"], 1);
+    send(
+        &host,
+        json!({"type":"preference","key":"skipUnavailable","value":false}),
+    );
+    send(&host, json!({"type":"previous"}));
+    let stopped = wait_event(&rx, |e| e["index"] == 0 && e["error"] != "");
+    assert_eq!(stopped["loading"], false, "{stopped}");
+    assert_eq!(stopped["playing"], false);
+}
+
 /// 同一首歌重开音源不能重记播放，歌词预览不能提前写入
 #[test]
 #[ignore = "使用隔离音频输出和本机 HTTP 协议服务"]
@@ -668,6 +747,16 @@ fn pipewire_accounts_quality_and_offline() {
             assert_eq!(status["cached"], action == "cache", "{status}");
         }
     }
+    let blocked = select_first(&host, &rx, "kugou", "试听");
+    assert_eq!(blocked["playing"], false, "{blocked}");
+    assert!(blocked["error"].as_str().unwrap().contains("试听"));
+    send(
+        &host,
+        json!({"type":"preference","key":"allowTrialPlay","value":true}),
+    );
+    send(&host, json!({"type":"play"}));
+    let trial = wait_event(&rx, |e| e["playing"] == true);
+    assert_eq!(trial["trial"], true);
     drop(host);
     let (host, rx) = launch(dir.path());
     // 禁用所有可取链的登录，只有落盘的媒体可用
@@ -678,6 +767,8 @@ fn pipewire_accounts_quality_and_offline() {
     let state = select_first(&host, &rx, "downloads", "");
     assert_eq!(state["playing"], true, "{state}");
     assert_eq!(state["current"]["source"], "kugou");
+    assert_eq!(state["preferences"]["allowTrialPlay"], true);
+    assert_eq!(state["trial"], false);
     send(
         &host,
         json!({"type":"deleteDownload","entryId":state["current"]["entryId"]}),
@@ -707,6 +798,15 @@ fn pipewire_plugin_limits() {
     }); lx.send('inited',{sources:{wy:{actions:['musicUrl'],qualitys:['320k']}}})"#,
     );
     let state = select_first(&host, &rx, "netease", "插件");
+    assert_eq!(state["playing"], true, "{state}");
+    send(&host, json!({"type":"pause"}));
+    wait_event(&rx, |e| e["playing"] == false);
+    // 插件成功返回了链接，但引擎打不开时仍需回到内置音源
+    install(
+        r#"lx.on('request', () => 'https://audio.music.126.net/missing');
+        lx.send('inited',{sources:{wy:{actions:['musicUrl'],qualitys:['320k']}}})"#,
+    );
+    let state = select_first(&host, &rx, "netease", "正常");
     assert_eq!(state["playing"], true, "{state}");
     send(&host, json!({"type":"pause"}));
     wait_event(&rx, |e| e["playing"] == false);

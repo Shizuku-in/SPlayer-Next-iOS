@@ -79,6 +79,7 @@ export interface GatewayRequestOptions {
   headers?: Record<string, string>;
   notSignature?: boolean;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 /**
@@ -160,7 +161,9 @@ export const kgGatewayRequest = async <T = KGRawBody>(
     method,
     headers: { ...defaultHeaders, ...headers },
     body: method === "POST" ? (serializedData as BodyInit) : undefined,
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: options.signal
+      ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)])
+      : AbortSignal.timeout(timeoutMs),
   });
 
   if (!res.ok) throw new Error(`KG Gateway HTTP ${res.status}`);

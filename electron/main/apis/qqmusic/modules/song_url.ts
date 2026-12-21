@@ -64,7 +64,8 @@ interface VkeyResponse {
   };
 }
 
-const songUrl: QMModule = async (params) => {
+/** 按账号和音质取链，切歌取消时不再发起凭据重试 */
+const songUrl = async (params: Parameters<QMModule>[0], signal?: AbortSignal) => {
   const mid = String(params.mid || params.id || "").trim();
   if (!mid) return { code: 400, message: "missing mid" };
 
@@ -75,7 +76,9 @@ const songUrl: QMModule = async (params) => {
   const candidates = getQualityCandidates(targetLevel);
   const filenames = candidates.map((c) => `${c.prefix}${fileBase}${c.ext}`);
 
+  /** 每次请求独立计时，外层可取消整轮取链 */
   const requestUrl = async () => {
+    signal?.throwIfAborted();
     const cookies = getQQMusicCookies();
     const uin = getQQMusicUin();
     const musickey = cookies.qm_keyst || cookies.qqmusic_key || "";
@@ -122,9 +125,12 @@ const songUrl: QMModule = async (params) => {
         "User-Agent": WEB_UA,
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(8000),
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(8000)])
+        : AbortSignal.timeout(8000),
     });
 
+    if (signal && !res.ok) throw new Error("QM 取链失败");
     const json = (await res.json()) as VkeyResponse;
     const data = json.code === 0 && json.req_0?.code === 0 ? json.req_0.data : null;
     const infos = data?.midurlinfo ?? [];
@@ -155,6 +161,7 @@ const songUrl: QMModule = async (params) => {
 
   try {
     let matched = await requestUrl();
+    signal?.throwIfAborted();
     if (!matched && hasCredential) {
       coreLog.warn("[qm-song-url] 携带凭据未命中播放直链，尝试刷新凭据重试");
       const refreshed = await refreshQMCredential();
@@ -182,6 +189,8 @@ const songUrl: QMModule = async (params) => {
       };
     }
   } catch (err) {
+    // 播放控制器需区分网络异常和单曲无可用链接
+    if (signal) throw err;
     coreLog.error("[qm-song-url] 直链解析请求异常:", err);
   }
 

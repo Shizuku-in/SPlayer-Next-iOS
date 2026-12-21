@@ -109,9 +109,10 @@ const server = createServer(async (request, response) => {
       response.end(JSON.stringify({ code: 0, request: { code: 0, data } }));
     }
   } else if (remote.pathname === "/api/v3/search/song") {
+    const hash = remote.searchParams.get("keyword") === "试听" ? "trial" : "kg42";
     response.end(
       JSON.stringify({
-        data: { info: [{ hash: "kg42", audio_id: 42, songname: "KG 单曲", duration: 1 }] },
+        data: { info: [{ hash, audio_id: 42, songname: "KG 单曲", duration: 1 }] },
       }),
     );
   } else if (remote.pathname === "/v5/login_by_token" && JSON.parse(body).pk?.length === 256) {
@@ -124,7 +125,13 @@ const server = createServer(async (request, response) => {
     remote.searchParams.get("quality") === "128"
   ) {
     response.end(
-      JSON.stringify({ data: { url: "https://trackercdn.kugou.com/42", timelength: 1000 } }),
+      JSON.stringify({
+        data: {
+          url: "https://trackercdn.kugou.com/42",
+          timelength: 1000,
+          isFreePart: remote.searchParams.get("hash") === "trial",
+        },
+      }),
     );
   } else if (remote.pathname === "/search") {
     response.end(JSON.stringify({ candidates: [{ id: "42", accesskey: "lyrics" }] }));
@@ -267,7 +274,14 @@ const server = createServer(async (request, response) => {
                 name: "曲目" + String(offset + i).padStart(2, "0"),
               })),
             }
-          : { songs: [{ id: s === "插件" ? 43 : 42, name: s }] },
+          : s === "接力"
+            ? {
+                songs: [
+                  { id: 43, name: "不可用" },
+                  { id: 42, name: "可播放" },
+                ],
+              }
+            : { songs: [{ id: s === "插件" ? 43 : 42, name: s }] },
     });
     if (s === "延迟") setTimeout(() => response.end(reply), 300);
     else response.end(reply);

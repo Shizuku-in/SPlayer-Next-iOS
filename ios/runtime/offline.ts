@@ -2,7 +2,7 @@ import type { Track } from "@shared/types/player";
 import type { MobileStorage, MobileTransfer } from "@shared/types/mobile";
 import type { MobilePreferences } from "@shared/defaults/mobile";
 import { call, host } from "./host";
-import { accountStatus, mediaKey, resolveSource, type MediaSource } from "./sources";
+import { accountStatus, mediaKey, resolveSource } from "./sources";
 import { restore } from "./library";
 
 interface Task {
@@ -87,18 +87,23 @@ export class Offline {
     return "cache:" + accountStatus().quality + ":" + key;
   }
 
-  /** 探测磁盘，系统清理缓存后自动回源 */
-  async resolve(track: Track, signal: AbortSignal, skip = false): Promise<MediaSource> {
+  /** 只读文件版本，交接预载时无需构造任务列表 */
+  get fileRevision() {
+    return this.revision;
+  }
+
+  /** 一次探测下载和当前音质的临时缓存 */
+  async lookup(track: Track, signal: AbortSignal) {
     const key = mediaKey(track);
-    if (key && !skip) {
+    if (key) {
       const cache = this.cacheKey(key);
       const files = await call<string[]>("lookup", [key, cache], signal);
       if (files.includes(cache)) this.cached.add(cache);
       else this.cached.delete(cache);
       if (this.cached.size > 256) this.cached.delete(this.cached.values().next().value!);
-      if (files.length) return { offline: files[0] };
+      return files;
     }
-    return resolveSource(track, signal);
+    return [];
   }
 
   /** 仅在管理页按需统计，忽略已过期的扫描结果 */
@@ -195,9 +200,9 @@ export class Offline {
         ? accountStatus().quality
         : this.prefs.downloadQuality;
     try {
-      const source = await resolveSource(track, signal, true, quality);
+      const source = await resolveSource(track, signal, { download: true, quality });
       signal.throwIfAborted();
-      if (source.trial || !source.url) throw new Error();
+      if (!source?.url || source.trial) throw new Error();
       await call(
         "download",
         {

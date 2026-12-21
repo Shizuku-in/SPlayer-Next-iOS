@@ -82,13 +82,16 @@ const isTrialStream = (data: PlaybackData, trackDurationMs: number): boolean => 
  * privilege/lite 枚举账号在各音质档位可用的变体（每档的 hash 可能与原始 hash 不同）
  * @param hash - 曲目原始音频标识
  * @param albumId - 曲目所属专辑 ID
+ * @param signal - 取消本次音质查询
  * @returns quality → hash 映射；无权益时为空
  */
 const fetchLiteQualityOptions = async (
   hash: string,
   albumId: number,
+  signal?: AbortSignal,
 ): Promise<Map<QualityLevel, string>> => {
   const resp = await kgGatewayRequest<PrivilegeData>("/v2/get_res_privilege/lite", {
+    signal,
     method: "POST",
     headers: { "x-router": "media.store.kugou.com" },
     data: {
@@ -128,6 +131,7 @@ const fetchLiteQualityOptions = async (
  * @param audioId - 专辑音频 ID
  * @param userid - 当前账号 ID
  * @param freePart - 是否请求试听
+ * @param signal - 取消本次取链
  * @returns 上游播放接口响应
  */
 const requestUrl = async (
@@ -137,9 +141,11 @@ const requestUrl = async (
   audioId: number,
   userid: number,
   freePart: boolean,
+  signal?: AbortSignal,
 ): Promise<PlaybackResponse> => {
   const concept = isKugouConceptMode();
   return await kgGatewayRequest<PlaybackResponse>("/v5/url", {
+    signal,
     params: {
       album_id: albumId,
       area_code: 1,
@@ -167,9 +173,14 @@ const requestUrl = async (
 /**
  * 从首选音质逐档查找完整直链，并保留首个试听结果供播放器回退
  * @param params - 歌曲标识、偏好音质和完整时长
+ * @param signal - 停止后续音质尝试
  * @returns 完整直链、试听直链或上游错误
  */
-const resolveSongUrl = async (params: Parameters<KGModule>[0]): Promise<KGSongUrlResponse> => {
+const resolveSongUrl = async (
+  params: Parameters<KGModule>[0],
+  signal?: AbortSignal,
+): Promise<KGSongUrlResponse> => {
+  signal?.throwIfAborted();
   const hash = String(params.hash ?? "").toLowerCase();
   const session = getSessionCookies("kugou");
   const userid = Number(session.userid || 0);
@@ -183,8 +194,9 @@ const resolveSongUrl = async (params: Parameters<KGModule>[0]): Promise<KGSongUr
   let variants = new Map<QualityLevel, string>();
   if (session.token && session.userid) {
     try {
-      variants = await fetchLiteQualityOptions(hash, albumId);
+      variants = await fetchLiteQualityOptions(hash, albumId, signal);
     } catch (err) {
+      signal?.throwIfAborted();
       coreLog.warn("[kg-song-url] privilege/lite 失败，回退原始 hash:", err);
     }
   }
@@ -200,6 +212,7 @@ const resolveSongUrl = async (params: Parameters<KGModule>[0]): Promise<KGSongUr
   let lastResponse: PlaybackResponse = {};
   let lastError: unknown;
   for (const candidate of candidates) {
+    signal?.throwIfAborted();
     let response: PlaybackResponse;
     try {
       response = await requestUrl(
@@ -209,6 +222,7 @@ const resolveSongUrl = async (params: Parameters<KGModule>[0]): Promise<KGSongUr
         audioId,
         userid,
         freePart,
+        signal,
       );
     } catch (error) {
       if (error instanceof KugouGatewayError && error.sessionExpired) throw error;
@@ -246,24 +260,27 @@ const resolveSongUrl = async (params: Parameters<KGModule>[0]): Promise<KGSongUr
 /**
  * 解析 KG 直链，并按需续期账号会话
  * @param params - 曲目标识及播放参数
+ * @param signal - 切歌时取消取链
  * @returns 可播放的直链与试听状态
  */
-const songUrl: KGModule = async (params) => {
+const songUrl = async (params: Parameters<KGModule>[0], signal?: AbortSignal) => {
   if (!String(params.hash ?? "")) throw new Error("KG song hash missing");
   await ensureKugouDfid();
+  signal?.throwIfAborted();
   const concept = isKugouConceptMode();
   await refreshKugouSession(getSessionCookies("kugou"), concept, true);
   const session = getSessionCookies("kugou");
   try {
-    return await resolveSongUrl(params);
+    return await resolveSongUrl(params, signal);
   } catch (error) {
+    signal?.throwIfAborted();
     if (
       !(error instanceof KugouGatewayError && error.sessionExpired) ||
       !(await refreshKugouSession(session, concept))
     ) {
       throw error;
     }
-    return await resolveSongUrl(params);
+    return await resolveSongUrl(params, signal);
   }
 };
 

@@ -11,6 +11,11 @@ const m = useMobile();
 const state = computed(() => m.state!);
 const prefs = computed(() => state.value.preferences);
 const t = mobile.preferences;
+const playback = [
+  { key: "preloadNextTrack", label: settings.preloadNextTrack.label, description: t.preload },
+  { key: "allowTrialPlay", ...settings.allowTrialPlay },
+  { key: "skipUnavailable", label: t.skipUnavailable, description: t.skipHint },
+] as const;
 const confirmClear = ref(false);
 const layouts: MobileLayoutMode[] = ["classic", "fullCover", "fullLyric", "apple"];
 const accounts = computed(() =>
@@ -93,6 +98,19 @@ function size(n?: number) {
             :aria-label="t.haptics"
             :model-value="prefs.haptics"
             @update:model-value="change('haptics', $event)"
+          />
+        </label>
+      </SettingsGroup>
+      <SettingsGroup :title="settings.section.audioSource">
+        <label v-for="item in playback" :key="item.key" class="setting">
+          <span>
+            {{ item.label }}
+            <small>{{ item.description }}</small>
+          </span>
+          <SSwitch
+            :aria-label="item.label"
+            :model-value="prefs[item.key]"
+            @update:model-value="change(item.key, $event)"
           />
         </label>
       </SettingsGroup>

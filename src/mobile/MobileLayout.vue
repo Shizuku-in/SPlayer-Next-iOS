@@ -790,8 +790,7 @@ function collect(value: string) {
           >
             <template #icon><Down /></template>
           </SButton>
-          <strong v-if="!apple">{{ !dual && lyrics ? "歌词" : "正在播放" }}</strong>
-          <button v-else class="handle" aria-label="收起播放器" @click="m.player = false">
+          <button v-if="apple" class="handle" aria-label="收起播放器" @click="m.player = false">
             <span />
           </button>
           <SButton
@@ -853,6 +852,7 @@ function collect(value: string) {
                 </SMarquee>
                 <div v-if="!apple" class="tags">
                   <span>{{ sourceLabel }}</span>
+                  <span v-if="state.trial">{{ mobile.playback.trial }}</span>
                   <span v-if="state.switching">{{ mobile.playback.switching }}</span>
                   <span v-if="state.rate && !state.loading">
                     {{ state.rate / 1000 }} kHz · {{ state.channels }} 声道
@@ -1010,6 +1010,7 @@ function collect(value: string) {
         </div>
         <div class="options">
           <button
+            :aria-label="dual ? '歌词' : lyrics ? '封面' : '歌词'"
             :aria-pressed="dual ? split : lyrics"
             :disabled="dual && !m.lyric"
             @click="toggleLyrics"
@@ -1017,11 +1018,10 @@ function collect(value: string) {
             <IconSpAmLyricsActive v-if="apple && (dual ? split : lyrics)" />
             <IconSpAmLyrics v-else-if="apple" />
             <IconLucideTextQuote v-else />
-            {{ dual ? "歌词" : lyrics ? "封面" : "歌词" }}
           </button>
           <span ref="output" class="output" aria-hidden="true"><IconLucideAirplay /></span>
-          <label>
-            倍速
+          <label :class="{ active: state.speed !== 1 }">
+            <IconLucideGauge aria-hidden="true" />
             <select
               :value="state.speed"
               aria-label="播放速度"
