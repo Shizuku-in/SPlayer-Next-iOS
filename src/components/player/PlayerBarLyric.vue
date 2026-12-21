@@ -1,38 +1,44 @@
 <script setup lang="ts">
-import { getWordSweepProgress } from "lyric-kit";
+import { getWordSweepProgress, type LyricLine } from "lyric-kit";
 import { computeLyricScrollOffset } from "@windows/shared/lyricScroll";
 import { getCurrentTime } from "@/services/playback";
-import { useStatusStore } from "@/stores/status";
-import { useMediaStore } from "@/stores/media";
-import { useSettingsStore } from "@/stores/settings";
+import type { PlayerSettings } from "@/types/settings";
 
-withDefaults(defineProps<{ compact?: boolean }>(), { compact: false });
+/** 两端共用选行、翻译和滚动逻辑，由所在播放栏提供播放状态 */
+const props = withDefaults(
+  defineProps<{
+    compact?: boolean;
+    lines: LyricLine[];
+    index: number;
+    mode?: PlayerSettings["barLyricMode"];
+    wordTimed?: boolean;
+    offset?: number;
+    active: boolean;
+  }>(),
+  { mode: "translation", offset: 0 },
+);
 
-const status = useStatusStore();
-const media = useMediaStore();
-const settings = useSettingsStore();
 const visibility = useDocumentVisibility();
 const viewportRef = ref<HTMLElement>();
 const textRef = ref<HTMLElement>();
-const mode = computed(() => settings.player.barLyricMode);
-const mainLines = computed(() => media.parsedLyric.filter((line) => !line.isBG));
+const mainLines = computed(() => props.lines.filter((line) => !line.isBG));
 
 const currentLine = computed(() => {
-  if (!settings.player.showLyricInBar || !status.isPlaying || media.lyricIndex < 0) return null;
-  const currentMs = media.parsedLyric[media.lyricIndex]?.startTime ?? 0;
+  if (props.index < 0) return null;
+  const currentMs = props.lines[props.index]?.startTime ?? 0;
   return mainLines.value.findLast((line) => line.startTime <= currentMs) ?? null;
 });
 
 const original = computed(() => currentLine.value?.words.map((word) => word.word).join("") ?? "");
 const text = computed(() => {
   const translation = currentLine.value?.translatedLyric;
-  return mode.value === "translation" && translation
+  return props.mode === "translation" && translation
     ? `${original.value}（${translation}）`
     : original.value;
 });
 const wordMode = computed(() => {
   const words = currentLine.value?.words;
-  return mode.value === "word" && media.wordTimed && !!words?.length;
+  return props.mode === "word" && props.wordTimed && !!words?.length;
 });
 
 const metrics = shallowRef({ viewport: 0, overflow: 0 });
@@ -54,14 +60,14 @@ useResizeObserver([viewportRef, textRef], measure);
 watchPostEffect((onCleanup) => {
   const content = textRef.value;
   const line = toRaw(currentLine.value);
-  if (!content || !line || status.isPlayerExpanded || visibility.value !== "visible") return;
+  if (!content || !line || !props.active || visibility.value !== "visible") return;
 
   const { viewport, overflow } = metrics.value;
   if (!overflow) content.style.removeProperty("transform");
   const words = wordMode.value ? (Array.from(content.children) as HTMLElement[]) : [];
   if (!words.length && !overflow) return;
 
-  const offset = status.lyricOffsetMs;
+  const offset = props.offset;
   const range = { startOffset: 0, distance: overflow };
   const lastProgress: number[] = [];
   let lastOffset: number | undefined;
@@ -110,8 +116,8 @@ watchPostEffect((onCleanup) => {
       <span ref="textRef" class="bar-text relative inline-block whitespace-pre align-top">
         <template v-if="wordMode">
           <span
-            v-for="(word, index) in currentLine.words"
-            :key="index"
+            v-for="(word, i) in currentLine.words"
+            :key="i"
             class="bar-word inline text-transparent bg-clip-text [-webkit-text-fill-color:transparent]"
           >
             {{ word.word }}

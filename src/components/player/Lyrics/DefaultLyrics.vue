@@ -337,9 +337,7 @@ watch(
 <template>
   <div ref="containerRef">
     <Teleport v-if="bottomLineEl" :to="bottomLineEl">
-      <slot name="bottom">
-        <LyricCredit />
-      </slot>
+      <slot name="bottom" />
     </Teleport>
   </div>
 </template>

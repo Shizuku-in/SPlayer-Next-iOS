@@ -30,7 +30,14 @@ const config: InlineConfig = {
       customCollections: { sp: FileSystemIconLoader("./src/assets/icons") },
     }),
   ],
-  resolve: { alias: { "@shared": path.join(root, "shared"), "@": path.join(root, "src") } },
+  resolve: {
+    alias: {
+      "/fonts": path.join(root, "public/fonts"),
+      "@windows": path.join(root, "windows"),
+      "@shared": path.join(root, "shared"),
+      "@": path.join(root, "src"),
+    },
+  },
 };
 
 if (process.argv.includes("--dev")) {
@@ -41,7 +48,14 @@ if (process.argv.includes("--dev")) {
       host: "127.0.0.1",
       port: 5175,
       strictPort: true,
-      watch: { ignored: ["**/docs/.vitepress/dist/**", "**/ios/dist/**", "**/ios/build/**"] },
+      watch: {
+        ignored: [
+          "**/target/**",
+          "**/docs/.vitepress/dist/**",
+          "**/ios/dist/**",
+          "**/ios/build/**",
+        ],
+      },
     },
     plugins: [
       {

@@ -1,4 +1,11 @@
 import { computed, ref, shallowRef } from "vue";
+import {
+  clampLastLineEnd,
+  detectFormat,
+  findLyricIndex,
+  normalizeLyricLines,
+  parseLyric,
+} from "lyric-kit";
 import { defineStore } from "pinia";
 import type {
   Collection,
@@ -16,16 +23,40 @@ export const send = api.send;
 export const useMobile = defineStore("mobile", () => {
   const state = shallowRef<MobileState>();
   const cover = shallowRef<Extract<MobileEvent, { type: "cover" }>>();
+  const current = computed(() => state.value?.current);
+  const trackDuration = computed(() => current.value?.duration);
   const lyric = ref("");
+  // 播放栏与全屏共用一次解析，未识别的纯文本仍可阅读
+  const parsed = computed(() => {
+    if (!lyric.value) return null;
+    try {
+      const format = detectFormat(lyric.value);
+      const { lines } = parseLyric(lyric.value, {
+        format,
+        detectBackground: true,
+        preferredLang: "zh-CN",
+        cleanKangxi: true,
+      });
+      if (!lines.length) return null;
+      normalizeLyricLines(lines);
+      return { lines: clampLastLineEnd(lines, trackDuration.value), format };
+    } catch {
+      return null;
+    }
+  });
   const view = ref<Collection>("local");
   const tracks = shallowRef<MobileTrack[]>([]);
   const query = ref("");
   const total = ref(0);
   const position = ref(0);
   const busy = ref(false);
+  const loadError = ref("");
   const error = ref("");
   const player = ref(false);
-  const current = computed(() => state.value?.current);
+
+  const lyricIndex = computed(() =>
+    parsed.value ? findLyricIndex(parsed.value.lines, position.value) : -1,
+  );
   let revision = 0;
   let next = 0;
   let request = "";
@@ -37,6 +68,7 @@ export const useMobile = defineStore("mobile", () => {
     view.value = collection;
     query.value = keyword;
     error.value = "";
+    loadError.value = "";
     if (replace) {
       tracks.value = [];
       total.value = 0;
@@ -117,7 +149,13 @@ export const useMobile = defineStore("mobile", () => {
         return notice(event.message);
       case "error":
         if (event.request && event.request !== request) return;
-        busy.value = false;
+        if (event.request) {
+          busy.value = false;
+          if (!tracks.value.length) {
+            loadError.value = event.message;
+            return;
+          }
+        }
         notice(event.message);
     }
   }
@@ -162,7 +200,10 @@ export const useMobile = defineStore("mobile", () => {
     position,
     cover,
     lyric,
+    parsed,
+    lyricIndex,
     busy,
+    loadError,
     error,
     player,
     browse,

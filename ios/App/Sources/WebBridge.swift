@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import WebKit
 
 /// 只接受当前曲目的内存封面或已发布列表的版本和行号
@@ -72,6 +73,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     weak var web: WKWebView?
     private var page: String?
     private var sentCover: URL?
+    private let selectionFeedback = UISelectionFeedbackGenerator()
     private let root = Bundle.main.resourceURL!.appendingPathComponent("web", isDirectory: true)
     private var index: URL { root.appendingPathComponent("index.html") }
 
@@ -136,6 +138,10 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             args = ["view": view, "index": index, "revision": revision]
             if let to = body["to"] as? Int { args["to"] = to }
         default: return
+        }
+        // 只响应前台的明确操作，自动连播和进度更新不触发触感
+        if ["previous", "next", "favorite", "mode"].contains(type), web.window?.windowScene?.activationState == .foregroundActive {
+            selectionFeedback.selectionChanged()
         }
         player.send(type, args)
     }

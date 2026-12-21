@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { Artist } from "@shared/types/player";
 import { useMediaStore } from "@/stores/media";
+import { useStatusStore } from "@/stores/status";
 import { useSettingsStore } from "@/stores/settings";
 import { navigateToArtist } from "@/utils/navigate";
 import { getValidArtists } from "@shared/utils/track";
@@ -15,6 +16,7 @@ withDefaults(
 );
 
 const media = useMediaStore();
+const status = useStatusStore();
 const settings = useSettingsStore();
 
 /** 当前歌曲中可展示的歌手 */
@@ -69,7 +71,15 @@ const isArtistLinkable = (artist: Artist): boolean => {
           />
           <slot name="title-trailing" />
         </div>
-        <PlayerBarLyric :compact="compact">
+        <PlayerBarLyric
+          :compact="compact"
+          :lines="media.parsedLyric"
+          :index="settings.player.showLyricInBar && status.isPlaying ? media.lyricIndex : -1"
+          :active="!status.isPlayerExpanded"
+          :offset="status.lyricOffsetMs"
+          :mode="settings.player.barLyricMode"
+          :word-timed="media.wordTimed"
+        >
           <div
             key="artist"
             class="text-on-surface-variant truncate"
