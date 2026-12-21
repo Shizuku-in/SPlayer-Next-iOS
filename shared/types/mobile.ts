@@ -3,7 +3,32 @@ import type { Track } from "./player";
 
 export type MobileMode = "list" | "one" | "shuffle";
 export type MobileQuality = "sq" | "hq" | "lossless" | "hi-res";
+export type DiscoveryKind = "artist" | "album" | "playlist";
+export type SearchKind = "song" | DiscoveryKind;
+export interface MobileTarget {
+  source: Platform;
+  kind: DiscoveryKind;
+  id: string;
+  title: string;
+}
+export interface MobileCard extends MobileTarget {
+  cover?: string;
+  subtitle?: string;
+  trackCount: number;
+  description?: string;
+}
+export interface MobileHome {
+  featured: "daily" | "local" | "favorites";
+  favorites: number;
+  history: number;
+  recent: MobileTrack[];
+  incomplete: boolean;
+}
+
 export type Collection =
+  | "home"
+  | "daily"
+  | "detail"
   | "local"
   | "external"
   | "downloads"
@@ -20,6 +45,8 @@ export interface MobileTrack extends Pick<Track, "id" | "title" | "duration" | "
   album: string;
   entryId?: string;
   thumbnail?: string;
+  links?: MobileTarget[];
+  favorite?: boolean;
 }
 
 export interface MobileState {
@@ -62,6 +89,10 @@ export interface MobilePage {
   offset: number;
   total: number;
   tracks: MobileTrack[];
+  cards?: MobileCard[];
+  header?: MobileCard;
+  home?: MobileHome;
+  pending?: boolean;
 }
 
 export type MobileEvent =
@@ -98,12 +129,16 @@ export type MobileCommand =
       offset: number;
       query: string;
       revision?: number;
+      category?: SearchKind;
+      target?: MobileTarget;
+      restore?: number;
     }
   | {
-      type: "select" | "append" | "remove" | "move";
+      type: "select" | "append" | "playNext" | "appendAll" | "like" | "addTo" | "remove" | "move";
       index: number;
       revision: number;
       to?: number;
+      name?: string;
       view: Collection;
     }
   | { type: "collect"; name: string };

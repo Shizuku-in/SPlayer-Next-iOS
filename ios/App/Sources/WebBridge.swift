@@ -105,7 +105,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         if type == "snapshot" && page == nil { page = session }
         guard page == session else { return }
         let player = Player.shared
-        let views = ["local", "external", "downloads", "streaming", "netease", "qqmusic", "kugou", "favorites", "history", "playlist", "queue"]
+        let views = ["home", "daily", "detail", "local", "external", "downloads", "streaming", "netease", "qqmusic", "kugou", "favorites", "history", "playlist", "queue"]
         var args: [String: Any] = [:]
         switch type {
         case "snapshot", "play", "pause", "previous", "next", "favorite", "cancelDownload", "clearCache": break
@@ -131,11 +131,28 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
                   let query = body["query"] as? String, query.count <= 160 else { return }
             args = ["view": view, "request": request, "offset": offset, "query": query]
             if let revision = body["revision"] as? Int { args["revision"] = revision }
-        case "select", "append", "remove", "move":
+            if let restore = body["restore"] as? Int { args["restore"] = restore }
+            if let category = body["category"] as? String,
+               ["song", "album", "artist", "playlist"].contains(category) {
+                args["category"] = category
+            }
+            if view == "detail" {
+                guard let target = body["target"] as? [String: Any],
+                      let source = target["source"] as? String, ["netease", "qqmusic", "kugou"].contains(source),
+                      let kind = target["kind"] as? String, ["artist", "album", "playlist"].contains(kind),
+                      let id = target["id"] as? String, !id.isEmpty, id.count <= 100,
+                      let title = target["title"] as? String else { return }
+                args["target"] = ["source": source, "kind": kind, "id": id, "title": String(title.prefix(200))]
+            }
+        case "select", "append", "playNext", "appendAll", "like", "addTo", "remove", "move":
             guard let view = body["view"] as? String, views.contains(view),
                   let index = body["index"] as? Int, index >= 0,
                   let revision = body["revision"] as? Int, revision >= 0 else { return }
             args = ["view": view, "index": index, "revision": revision]
+            if type == "addTo" {
+                guard let name = body["name"] as? String, !name.isEmpty, name.count <= 50 else { return }
+                args["name"] = name
+            }
             if let to = body["to"] as? Int { args["to"] = to }
         default: return
         }

@@ -4,7 +4,7 @@ import type { StreamingRuntimeConfig } from "@shared/types/streaming";
 import { cookieToJson } from "@main/apis/netease/core/cookie";
 import { createRequest } from "@main/apis/netease/core/request";
 import type { NeteaseModule } from "@main/apis/netease/core/types";
-import search from "@main/apis/netease/modules/search";
+
 import songUrl from "@main/apis/netease/modules/song_url";
 import detail from "@main/apis/netease/modules/song_detail";
 import lyrics from "@main/apis/netease/modules/lyric_new";
@@ -19,7 +19,7 @@ import { resetQQMusicSession } from "@main/apis/qqmusic/core/request";
 import { loadSessions } from "../shims/sessions";
 import { onlineLyrics, onlineUrl } from "./online";
 import type { MobileQuality } from "@shared/types/mobile";
-export { searchOnline } from "./online";
+
 export * as scrobble from "@main/services/neteaseScrobble";
 import { call, host } from "./host";
 
@@ -86,7 +86,7 @@ export function configure(next: Accounts) {
 }
 
 /** 所有 NCM 调用都使用同一份 Keychain 会话 */
-async function ncm(
+export async function ncm(
   module: NeteaseModule,
   query: Record<string, string | number>,
   signal: AbortSignal,
@@ -97,37 +97,6 @@ async function ncm(
   );
   signal.throwIfAborted();
   return res.body;
-}
-
-interface Song {
-  id: number;
-  name: string;
-  artists?: { name: string }[];
-  ar?: { name: string }[];
-  album?: { name: string; picUrl?: string };
-  al?: { name: string; picUrl?: string };
-  dt?: number;
-  duration?: number;
-}
-
-/** 保留可重新取链的歌曲身份，播放地址只在装载时解析 */
-export async function searchNcm(keywords: string, signal: AbortSignal) {
-  const body = await ncm(search, { keywords, limit: 60 }, signal);
-  const songs = (body.result as { songs?: Song[] })?.songs ?? [];
-  return songs
-    .filter((s) => Number.isSafeInteger(s.id) && s.id > 0)
-    .map((s): Track => {
-      const album = s.album ?? s.al;
-      return {
-        id: String(s.id),
-        source: "netease",
-        title: s.name,
-        artists: (s.artists ?? s.ar ?? []).map((a) => ({ name: a.name })),
-        album: album ? { name: album.name } : undefined,
-        duration: s.duration ?? s.dt ?? 0,
-        cover: album?.picUrl,
-      };
-    });
 }
 
 /** 账号变更后旧队列不能借用新服务器的同名媒体 ID */
@@ -315,7 +284,7 @@ export async function fetchCover(track: Track, signal: AbortSignal, list = false
   } else if (track.source === "netease") {
     if (!url && !list) {
       const body = await ncm(detail, { ids: track.id }, signal);
-      url = (body.songs as Song[])?.[0]?.al?.picUrl;
+      url = (body.songs as { al?: { picUrl?: string } }[])?.[0]?.al?.picUrl;
     }
     if (!url) return;
     url = url.replace(/^http:/, "https:").split("?")[0] + "?param=300y300";

@@ -13,6 +13,7 @@
     "tsBuildInfoFile": "node_modules/.cache/tsconfig.node.tsbuildinfo",
     "types": ["electron-vite/node"],
     "paths": {
+      "@/types/*": ["./src/types/*"],
       "@main/*": ["./electron/main/*"],
       "@shared/*": ["./shared/*"],
       "@splayer/audio-engine": ["./native/audio-engine"],

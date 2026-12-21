@@ -100,6 +100,65 @@ fn remote_library_and_cancellation() {
     }
 }
 
+/// 经实际业务包和原生请求边界走通首页、歌手专辑跳转、分类翻页和返回
+#[test]
+#[ignore = "由 pnpm test:ios 提供本地协议测试服务"]
+fn discovery_navigation_and_pagination() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, rx) = launch(dir.path());
+    send(
+        &host,
+        json!({"type":"configure","accounts":{"cookie":"MUSIC_U=fixture-only"}}),
+    );
+    receive(&rx);
+    let open = |target: &Value| {
+        let mut cmd = browse("detail", "");
+        cmd["target"] = target.clone();
+        send(&host, cmd);
+        receive(&rx)
+    };
+    send(&host, browse("home", ""));
+    assert_eq!(receive(&rx)["pending"], true);
+    let home = receive(&rx);
+    assert_eq!(home["home"]["featured"], "daily", "{home}");
+    assert_eq!(home["cards"].as_array().unwrap().len(), 3);
+    assert!(!home.to_string().contains("https://"));
+    let artist = open(&home["tracks"][0]["links"][0]);
+    assert_eq!(artist["header"]["title"], "歌手", "{artist}");
+    let album = open(&artist["cards"][0]);
+    assert_eq!(album["tracks"][0]["title"], "第一首", "{album}");
+    let playlist = open(&home["cards"][0]);
+    assert_eq!(playlist["tracks"][0]["id"], "42", "{playlist}");
+    assert_eq!(playlist["tracks"][1]["id"], "41");
+    let mut search = browse("netease", "专辑");
+    search["category"] = json!("album");
+    send(&host, search.clone());
+    let first = receive(&rx);
+    assert_eq!(first["total"], 31);
+    let mut more = search.clone();
+    more["offset"] = json!(30);
+    more["revision"] = first["revision"].clone();
+    send(&host, more);
+    let second = receive(&rx);
+    assert_eq!(second["cards"][0]["title"], "专辑30", "{second}");
+    open(&first["cards"][0]);
+    search["restore"] = first["revision"].clone();
+    send(&host, search);
+    assert_eq!(receive(&rx)["cards"].as_array().unwrap().len(), 31);
+    for (source, kind, title) in [
+        ("qqmusic", "playlist", "QM 单曲"),
+        ("kugou", "album", "KG 单曲"),
+    ] {
+        let mut search = browse(source, "关键字");
+        search["category"] = json!(kind);
+        send(&host, search);
+        let page = receive(&rx);
+        assert_eq!(page["cards"][0]["id"], "89", "{page}");
+        let data = open(&page["cards"][0]);
+        assert_eq!(data["tracks"][0]["title"], title, "{source} {data}");
+    }
+}
+
 #[path = "../../audio-engine/src/tests/fixtures.rs"]
 mod fixtures;
 
@@ -130,6 +189,38 @@ fn thumbnail_requires_current_library_revision() {
     receive(&rx);
     send(&host, request);
     assert_eq!(receive(&rx)["data"], Value::Null);
+}
+
+/// 预载后插播应保留原队列和重复歌曲各自的身份
+#[test]
+#[ignore = "由 scripts/test-pipewire.sh --ios 提供隔离的音频输出"]
+fn pipewire_insert_next_from_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let tone = fixtures::tone_file(48_000, "next");
+    for name in ["a.wav", "b.wav", "c.wav"] {
+        std::fs::copy(&tone, dir.path().join(name)).unwrap();
+    }
+    let (host, rx) = launch(dir.path());
+    send(&host, browse("local", ""));
+    let page = receive(&rx);
+    let edit = |kind: &str, index: usize| {
+        send(
+            &host,
+            json!({"type":kind,"view":"local","index":index,"revision":page["revision"]}),
+        )
+    };
+    edit("select", 0);
+    let first = wait_event(&rx, |e| e["playing"] == true);
+    edit("playNext", 2);
+    let state = wait_event(&rx, |e| e["count"] == 4);
+    assert_eq!(first["current"], state["current"]);
+    let next = wait_event(&rx, |e| e["playing"] == true && e["index"] == 1);
+    assert_eq!(next["current"]["id"], page["tracks"][2]["id"]);
+    send(&host, browse("queue", ""));
+    let queue = wait_event(&rx, |e| e["type"] == "page");
+    let tracks = &queue["tracks"];
+    assert_eq!(tracks[2]["id"], page["tracks"][1]["id"]);
+    assert_ne!(tracks[1]["entryId"], tracks[3]["entryId"]);
 }
 
 fn wait_event(rx: &mpsc::Receiver<Value>, matches: impl Fn(&Value) -> bool) -> Value {

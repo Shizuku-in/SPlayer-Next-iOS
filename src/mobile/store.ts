@@ -13,8 +13,13 @@ import type {
   MobileEvent,
   MobileState,
   MobileTrack,
+  MobileCard,
+  MobileHome,
+  MobileTarget,
+  SearchKind,
 } from "@shared/types/mobile";
-import { isPlatform } from "@shared/types/platform";
+
+import { mobile } from "@/i18n/locales/zh-CN.json";
 import { api } from "../../ios/bridge";
 import { setPlaying, setDuration, setSpeed, setCurrentTime } from "@/services/playback";
 
@@ -44,7 +49,12 @@ export const useMobile = defineStore("mobile", () => {
       return null;
     }
   });
-  const view = ref<Collection>("local");
+  const view = ref<Collection>("home");
+  const target = shallowRef<MobileTarget>();
+  const header = shallowRef<MobileCard>();
+  const category = ref<SearchKind>("song");
+  const home = shallowRef<MobileHome>();
+  const cards = shallowRef<MobileCard[]>([]);
   const tracks = shallowRef<MobileTrack[]>([]);
   const query = ref("");
   const total = ref(0);
@@ -57,20 +67,29 @@ export const useMobile = defineStore("mobile", () => {
   const lyricIndex = computed(() =>
     parsed.value ? findLyricIndex(parsed.value.lines, position.value) : -1,
   );
-  let revision = 0;
+  const revision = ref(0);
   let next = 0;
   let request = "";
   let timeout: number | undefined;
 
   /** 同一次翻页沿用列表版本，旧请求不得覆盖最新选择 */
-  function browse(collection: Collection = view.value, keyword = query.value, more = false) {
-    const replace = collection !== view.value || keyword !== query.value;
+  function browse(
+    collection: Collection = view.value,
+    keyword = query.value,
+    more = false,
+    link = target.value,
+    restore?: number,
+  ) {
     view.value = collection;
     query.value = keyword;
+    target.value = collection === "detail" ? link : undefined;
     error.value = "";
     loadError.value = "";
-    if (replace) {
+    if (!more) {
       tracks.value = [];
+      cards.value = [];
+      header.value = undefined;
+      home.value = undefined;
       total.value = 0;
     }
     busy.value = true;
@@ -80,8 +99,15 @@ export const useMobile = defineStore("mobile", () => {
       view: collection,
       query: keyword,
       request,
-      offset: more ? tracks.value.length : 0,
-      revision,
+      offset: more
+        ? collection === "detail" || tracks.value.length
+          ? tracks.value.length
+          : cards.value.length
+        : 0,
+      category: category.value,
+      revision: revision.value,
+      ...(restore ? { restore } : {}),
+      ...(target.value ? { target: { ...target.value } } : {}),
     });
   }
 
@@ -105,6 +131,14 @@ export const useMobile = defineStore("mobile", () => {
           cover.value = undefined;
           lyric.value = "";
         }
+        if (!changed && event.current && old?.favorite !== event.favorite) {
+          const current = event.current;
+          tracks.value = tracks.value.map((row) =>
+            row.source === current.source && row.id === current.id
+              ? { ...row, favorite: event.favorite }
+              : row,
+          );
+        }
         state.value = event;
         if (!event.current) player.value = false;
         setPlaying(event.playing);
@@ -113,14 +147,11 @@ export const useMobile = defineStore("mobile", () => {
         position.value = setCurrentTime(event.position, { force: true });
         if (
           !old ||
-          (view.value === "queue" && revision !== event.queueRevision) ||
+          (view.value === "queue" && revision.value !== event.queueRevision) ||
           (view.value === "favorites" && old.favorite !== event.favorite) ||
           (view.value === "external" && old.folderRevision !== event.folderRevision) ||
-          (view.value === "downloads" &&
-            (old.offlineRevision !== event.offlineRevision ||
-              old.accountRevision !== event.accountRevision)) ||
-          ((view.value === "streaming" || isPlatform(view.value)) &&
-            old.accountRevision !== event.accountRevision)
+          (view.value === "downloads" && old.offlineRevision !== event.offlineRevision) ||
+          old.accountRevision !== event.accountRevision
         )
           browse();
         if (event.error && event.error !== old?.error) notice(event.error);
@@ -141,9 +172,15 @@ export const useMobile = defineStore("mobile", () => {
         if (event.view === "queue" && event.revision !== state.value?.queueRevision)
           return browse();
         tracks.value = event.offset ? [...tracks.value, ...event.tracks] : event.tracks;
-        revision = event.revision;
+        header.value = event.header;
+        home.value = event.home;
+        cards.value =
+          event.offset && view.value !== "detail"
+            ? [...cards.value, ...(event.cards ?? [])]
+            : (event.cards ?? []);
+        revision.value = event.revision;
         total.value = event.total;
-        busy.value = false;
+        busy.value = !!event.pending;
         return;
       case "notice":
         return notice(event.message);
@@ -151,7 +188,7 @@ export const useMobile = defineStore("mobile", () => {
         if (event.request && event.request !== request) return;
         if (event.request) {
           busy.value = false;
-          if (!tracks.value.length) {
+          if (!tracks.value.length && !cards.value.length) {
             loadError.value = event.message;
             return;
           }
@@ -180,9 +217,28 @@ export const useMobile = defineStore("mobile", () => {
     type: Extract<MobileCommand, { index: number }>["type"],
     index: number,
     to?: number,
+    name?: string,
   ) {
-    send({ type, view: view.value, index, revision, to });
-    if (type === "append") notice("已添加到队列");
+    const row = tracks.value[index];
+    const favorite = row?.favorite;
+    send({
+      type,
+      view: view.value,
+      index,
+      revision: revision.value,
+      ...(to !== undefined ? { to } : {}),
+      ...(name ? { name } : {}),
+    });
+    if (type === "append" || type === "appendAll") notice("已添加到队列");
+    if (type === "playNext") notice(mobile.queuedNext);
+    if (type === "addTo") notice("已加入歌单");
+    if (type === "like") {
+      if (row)
+        tracks.value = tracks.value.map((t) =>
+          t.id === row.id && t.source === row.source ? { ...t, favorite: !favorite } : t,
+        );
+      if (view.value === "favorites") browse();
+    }
   }
 
   /** 暂停优先撤销加载中的自动起播 */
@@ -192,6 +248,12 @@ export const useMobile = defineStore("mobile", () => {
 
   return {
     state,
+    category,
+    target,
+    revision,
+    home,
+    header,
+    cards,
     view,
     query,
     tracks,

@@ -22,8 +22,12 @@ function postMessage(command: MobileCommand & { page: string }) {
 Object.assign(window, { webkit: { messageHandlers: { player: { postMessage } } } });
 window.addEventListener("preview", (e) => {
   const event = (e as CustomEvent<MobileEvent>).detail;
-  if (event.type === "page")
-    for (const row of event.tracks) row.thumbnail = tracks[Number(row.id)]?.cover;
+  if (event.type === "page") {
+    for (const row of [...event.tracks, ...(event.home?.recent ?? [])])
+      row.thumbnail = tracks[Number(row.id)]?.cover;
+    for (const card of [...(event.cards ?? []), event.header])
+      if (card) card.cover = tracks[Number(card.id) - 1]?.cover;
+  }
   page.splayerReceive?.(session, event);
   if (event.type === "state" && event.current?.entryId !== lastCover) {
     lastCover = event.current?.entryId;

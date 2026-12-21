@@ -105,12 +105,12 @@ impl Services {
                     && url.username().is_empty()
                     && url.password().is_none()
                     && url.port().is_none()
-                    && matches!(
+                    && (matches!(
                         (request.method.as_str(), url.host_str(), url.path()),
                         (
                             "POST",
                             Some("interfacepc.music.163.com"),
-                            "/eapi/search/get"
+                            "/eapi/cloudsearch/pc" | "/eapi/v6/playlist/detail"
                         ) | (
                             "POST",
                             Some("interfacepc.music.163.com"),
@@ -135,7 +135,30 @@ impl Services {
                                 Some("u.y.qq.com"),
                                 "/cgi-bin/musicu.fcg" | "/cgi-bin/musics.fcg"
                             )
-                            | ("GET", Some("mobilecdn.kugou.com"), "/api/v3/search/song")
+                            | (
+                                "POST",
+                                Some("music.163.com"),
+                                "/weapi/personalized/playlist"
+                                    | "/weapi/v1/discovery/recommend/resource"
+                                    | "/weapi/v3/discovery/recommend/songs"
+                                    | "/weapi/artist/top"
+                                    | "/weapi/album/new"
+                            )
+                            | (
+                                "GET",
+                                Some("c.y.qq.com"),
+                                "/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg"
+                            )
+                            | (
+                                "GET",
+                                Some("mobilecdn.kugou.com"),
+                                "/api/v3/search/song" | "/api/v3/special/info"
+                            )
+                            | (
+                                "POST",
+                                Some("openapi.kugou.com"),
+                                "/kmr/v1/audio_group/author"
+                            )
                             | ("GET", Some("songsearch.kugou.com"), "/song_search_v2")
                             | ("GET", Some("lyrics.kugou.com"), "/search" | "/download")
                             | (
@@ -146,10 +169,36 @@ impl Services {
                             | (
                                 "POST",
                                 Some("gateway.kugou.com"),
-                                "/v5/login_by_token" | "/v2/get_res_privilege/lite"
+                                "/v5/login_by_token"
+                                    | "/v2/get_res_privilege/lite"
+                                    | "/kmr/v2/albums"
+                                    | "/v1/album_audio/lite"
+                                    | "/kmr/v3/author"
+                                    | "/kmr/v1/author/albums"
                             )
-                            | ("GET", Some("gateway.kugou.com"), "/v5/url")
-                    ),
+                            | (
+                                "GET",
+                                Some("gateway.kugou.com"),
+                                "/v5/url"
+                                    | "/v1/search/album"
+                                    | "/v1/search/author"
+                                    | "/v1/search/special"
+                                    | "/pubsongs/v2/get_other_list_file_nofilt"
+                            )
+                    ) || (request.method == "POST"
+                        && url.host_str() == Some("music.163.com")
+                        && [
+                            "/weapi/v1/album/",
+                            "/weapi/v1/artist/",
+                            "/weapi/artist/albums/"
+                        ]
+                        .iter()
+                        .any(|prefix| url
+                            .path()
+                            .strip_prefix(prefix)
+                            .is_some_and(
+                                |id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())
+                            )))),
                 "未注册的地址"
             );
         }

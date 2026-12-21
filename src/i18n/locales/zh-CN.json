@@ -304,6 +304,23 @@
       "unknown": "识别失败，请重试"
     }
   },
+  "mobile": {
+    "localLists": "本机歌单 · {count}",
+    "incomplete": "部分推荐暂时不可用",
+    "recent": "最近播放",
+    "favorites": "本机收藏",
+    "queuedNext": "已设为下一首",
+    "unlike": "取消本机收藏",
+    "like": "加入本机收藏",
+    "playLoaded": "播放已加载歌曲",
+    "signIn": "登录 NCM 后查看",
+    "hot": "热门歌曲",
+    "viewArtist": "查看歌手",
+    "viewAlbum": "查看专辑",
+    "queue": "加入队列",
+    "collect": "加入歌单",
+    "search": "搜索歌曲、专辑、歌手或歌单"
+  },
   "home": {
     "greetingLine": "{greeting}，{name}",
     "greeting": {

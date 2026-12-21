@@ -63,7 +63,7 @@ Object.assign(globalThis, {
     return fetchWithProxy(
       address,
       init,
-      !/^https:\/\/(u\.y\.qq\.com|[a-z]+\.kugou\.com)\//.test(address),
+      !/^https:\/\/([uc]\.y\.qq\.com|[a-z]+\.kugou\.com)\//.test(address),
     );
   },
 });

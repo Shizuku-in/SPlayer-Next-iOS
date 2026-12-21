@@ -6,6 +6,9 @@ final class Startup: XCTestCase {
     func testLibraryAndAccounts() {
         let app = XCUIApplication()
         app.launch()
+        let tab = app.buttons["资料库"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 25))
+        tab.tap()
         let library = app.buttons["刷新本机音乐"]
         XCTAssertTrue(library.waitForExistence(timeout: 25), app.debugDescription)
         app.buttons["音乐账号"].tap()

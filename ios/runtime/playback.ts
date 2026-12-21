@@ -34,7 +34,13 @@ interface StoredQueue {
 }
 type Command =
   | MobileCommand
-  | { type: "thumbnail"; view: Collection; index: number; revision: number; request: string }
+  | {
+      type: "thumbnail";
+      view: Collection | "cards";
+      index: number;
+      revision: number;
+      request: string;
+    }
   | { type: "cancelThumbnail"; request: string }
   | { type: "interrupt" | "checkpoint" | "route" | "detach" }
   | { type: "resume"; allowed: boolean }
@@ -414,19 +420,38 @@ export class PlaybackController {
     const { entries, mode, revision } = this.queue;
     const { index, view, type, to } = cmd;
     if (!Number.isSafeInteger(index) || index < 0) return;
-    if (view !== "queue") {
-      const list = this.library.selection(view, cmd.revision);
-      if (!list[index]) return this.publish();
-      if (type === "append") {
-        const added = entry(list[index], view);
-        entries.push(added);
-        this.queue.order.push(added.entryId);
+    const result = this.library.selection(view, cmd.revision, index);
+    const track =
+      view === "queue" && cmd.revision === revision
+        ? entries[index]?.track
+        : result?.list[result.index];
+    if (!track) return this.publish();
+    if (type === "like" || type === "addTo") {
+      this.library.collect(track, type === "addTo" ? cmd.name : undefined);
+      return this.publish();
+    }
+    if (type === "playNext") {
+      const added = entry(track, view);
+      const after = this.current ? entries.indexOf(this.current) + 1 : 0;
+      const ordered = this.current ? this.queue.order.indexOf(this.current.entryId) + 1 : 0;
+      entries.splice(after, 0, added);
+      this.queue.order.splice(ordered, 0, added.entryId);
+      this.saveQueue();
+      if (!this.current) return this.choose(added);
+    } else if (result) {
+      const { list } = result;
+      if (type === "append" || type === "appendAll") {
+        const added = (type === "append" ? [track] : list).map((t) => entry(t, view));
+        for (const item of added) {
+          entries.push(item);
+          this.queue.order.push(item.entryId);
+        }
         this.saveQueue();
-        if (!this.current) return this.choose(added);
+        if (!this.current) return this.choose(added[0]);
       } else if (type === "select") {
         this.queue.entries = list.map((t) => entry(t, view));
         this.queue.order = this.queue.entries.map((e) => e.entryId);
-        const selected = this.queue.entries[index];
+        const selected = this.queue.entries[result.index];
         if (mode === "shuffle") {
           this.current = selected;
           this.shuffle(true);
@@ -435,7 +460,6 @@ export class PlaybackController {
         return this.choose(selected);
       } else return;
     } else {
-      if (cmd.revision !== revision || !entries[index]) return this.publish();
       if (type === "select") return this.choose(entries[index]);
       if (type === "remove") {
         const [removed] = entries.splice(index, 1);
@@ -473,17 +497,19 @@ export class PlaybackController {
     switch (cmd.type) {
       case "thumbnail": {
         const { view, index, revision, request } = cmd;
-        const track =
-          view === "queue"
-            ? revision === this.queue.revision
-              ? this.queue.entries[index]?.track
-              : undefined
-            : this.library.selection(view, revision)[index];
         const controller = new AbortController();
         this.thumbnails.set(request, controller);
-        const result = track
-          ? fetchCover(track, controller.signal, true)
-          : Promise.resolve(undefined);
+        const url = view === "cards" && this.library.cardCover(revision, index);
+        const row = view !== "cards" && this.library.selection(view, revision, index);
+        const track =
+          view === "queue" && revision === this.queue.revision
+            ? this.queue.entries[index]?.track
+            : row && row.list[row.index];
+        const result = url
+          ? call<string>("artwork", { url }, controller.signal)
+          : track
+            ? fetchCover(track, controller.signal, true)
+            : Promise.resolve(undefined);
         void result
           .catch(() => undefined)
           .then((data) => {
@@ -533,6 +559,7 @@ export class PlaybackController {
         return void this.offline.run(cmd.type, this.current?.track, () => this.publish());
       case "configure": {
         const changed = configure(cmd.accounts);
+        this.library.invalidate();
         this.offline.cancel();
         const source = this.current?.track.source;
         this.discard();
@@ -559,7 +586,7 @@ export class PlaybackController {
           );
         return;
       case "detach":
-        return this.library.cancel();
+        return this.library.invalidate();
       case "checkpoint":
         return this.checkpoint();
       case "browse":
@@ -568,6 +595,10 @@ export class PlaybackController {
         );
       case "select":
       case "append":
+      case "like":
+      case "addTo":
+      case "playNext":
+      case "appendAll":
       case "move":
       case "remove":
         return this.edit(cmd);

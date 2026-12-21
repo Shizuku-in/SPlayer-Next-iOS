@@ -304,6 +304,23 @@
       "unknown": "Recognition failed, please try again"
     }
   },
+  "mobile": {
+    "localLists": "Local playlists · {count}",
+    "incomplete": "Some recommendations are unavailable",
+    "recent": "Recently played",
+    "favorites": "Local favorites",
+    "queuedNext": "Playing next",
+    "unlike": "Remove from local favorites",
+    "like": "Add to local favorites",
+    "playLoaded": "Play loaded songs",
+    "signIn": "Sign in to NCM to view",
+    "hot": "Popular songs",
+    "viewArtist": "View artist",
+    "viewAlbum": "View album",
+    "queue": "Add to queue",
+    "collect": "Add to playlist",
+    "search": "Search songs, albums, artists or playlists"
+  },
   "home": {
     "greetingLine": "{greeting}, {name}",
     "greeting": {

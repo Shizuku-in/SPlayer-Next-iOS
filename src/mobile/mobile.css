@@ -977,3 +977,24 @@ nav button,
     transform: translateX(-50%);
   }
 }
+.overlay {
+  z-index: 2;
+}
+.panel .sheet {
+  --surface: rgb(var(--s-surface-panel));
+  --soft: rgb(var(--s-on-surface)/0.055);
+  color: var(--ink);
+}
+.credits button {
+  font-size: inherit;
+  display: inline-block;
+  min-height: 24px;
+  min-width: 0;
+}
+.artist-links button + button::before {
+  content: " / ";
+  white-space: pre;
+}
+.route-slide-leave-active {
+  pointer-events: none;
+}

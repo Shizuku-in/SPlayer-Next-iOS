@@ -1,5 +1,16 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import House from "~icons/lucide/house";
+import ExploreHome from "./ExploreHome.vue";
+import DetailHeader from "./DetailHeader.vue";
+import DiscoveryGrid from "./DiscoveryGrid.vue";
+import {
+  search as searchText,
+  mobile,
+  songList,
+  artist as artistText,
+  nav,
+} from "@/i18n/locales/zh-CN.json";
 import Library from "~icons/lucide/library-big";
 import Search from "~icons/lucide/search";
 import Server from "~icons/lucide/server";
@@ -8,7 +19,6 @@ import History from "~icons/lucide/history";
 import Folder from "~icons/lucide/folder-open";
 import Account from "~icons/lucide/circle-user-round";
 import Refresh from "~icons/lucide/refresh-cw";
-import Plus from "~icons/lucide/plus";
 import Download from "~icons/lucide/download";
 import Drive from "~icons/lucide/hard-drive";
 import Queue from "~icons/lucide/list-music";
@@ -42,7 +52,7 @@ import {
   isPlatform,
   type Platform,
 } from "@shared/types/platform";
-import type { Collection, MobileTrack } from "@shared/types/mobile";
+import type { Collection, MobileTrack, MobileTarget, SearchKind } from "@shared/types/mobile";
 
 const m = useMobile();
 const { dragging, swipe, tapped } = usePlayerSwipe();
@@ -103,7 +113,69 @@ const collecting = ref(false);
 const lyrics = ref(false);
 
 const list = ref<HTMLElement>();
+const kinds = (["song", "album", "artist", "playlist"] as const).map((key) => ({
+  key,
+  label: searchText.tabs[`${key}s`],
+}));
+const detailTabs = [
+  { key: "songs", label: mobile.hot },
+  { key: "albums", label: artistText.albums },
+];
+const detailTab = ref("songs");
+const showCards = computed(() =>
+  searching.value
+    ? m.category !== "song"
+    : m.view === "detail" && !!m.cards.length && detailTab.value === "albums",
+);
+const inDetail = computed(() => m.view === "detail" || m.view === "daily");
+const menuIndex = ref<number>();
+const menuSong = computed(() =>
+  menuIndex.value === undefined ? undefined : m.tracks[menuIndex.value],
+);
+const menuFavorite = computed(() =>
+  menuSong.value &&
+  menuSong.value.id === track.value?.id &&
+  menuSong.value.source === track.value.source
+    ? state.value?.favorite
+    : menuSong.value?.favorite,
+);
+const artistLinks = computed(
+  () => track.value?.links?.filter((item) => item.kind === "artist") ?? [],
+);
+const albumLink = computed(() => track.value?.links?.find((item) => item.kind === "album"));
+interface Location {
+  view: Collection;
+  query: string;
+  revision?: number;
+  target?: MobileTarget;
+  top: number;
+  left: number[];
+  detailTab: string;
+}
+const stack = shallowRef<Location[]>([]);
+const root = computed(() => (inDetail.value ? stack.value[0]?.view : m.view));
+const collapsed = ref(false);
+/** 仅在内容足够滚动时折叠详情头部，避免高度变化反复触发阈值 */
+function onScroll() {
+  const el = list.value;
+  if (!el || !inDetail.value) return;
+  if (el.scrollTop < 12) collapsed.value = false;
+  else if (el.scrollTop > 90 && el.scrollHeight - el.clientHeight > 195) collapsed.value = true;
+}
+const routeKey = computed(() =>
+  inDetail.value
+    ? [m.view, m.target?.source, m.target?.kind, m.target?.id, stack.value.length].join("/")
+    : searching.value
+      ? "search"
+      : m.view,
+);
+watch(routeKey, () => {
+  collapsed.value = false;
+});
+let returning: Location | undefined;
+
 const tabs = [
+  { view: "home", name: nav.home, icon: House },
   { view: "local", name: "资料库", icon: Library },
   { view: "netease", name: "搜索", icon: Search },
   { view: "streaming", name: "流媒体", icon: Server },
@@ -117,7 +189,7 @@ const sections = [
   { view: "history", name: "最近播放", icon: History },
 ] as const;
 const tab = computed(() =>
-  searching.value ? tabs[1] : (tabs.find((t) => t.view === m.view) ?? tabs[0]),
+  isPlatform(root.value) ? tabs[2] : (tabs.find((t) => t.view === root.value) ?? tabs[1]),
 );
 /** 重复入队时只标记实际正在播放的那一行 */
 function isCurrent(song: MobileTrack, index: number) {
@@ -134,6 +206,9 @@ const sourceLabel = computed(() => {
       : "LOCAL";
 });
 const labels = {
+  home: nav.home,
+  daily: "每日推荐",
+  detail: mobile.hot,
   local: "本机音乐",
   favorites: "我的收藏",
   history: "最近播放",
@@ -147,10 +222,7 @@ const labels = {
 const empty = computed(() => {
   if (m.view === "local")
     return "在「文件」中打开「我的 iPhone」，将音乐拷入 SPlayer 文件夹，再点刷新。";
-  if (searching.value)
-    return m.query
-      ? "没有找到相关歌曲"
-      : "输入歌名或歌手，搜索 " + PLATFORM_SHORT_NAME[platform.value] + " 歌曲";
+  if (searching.value) return m.query ? searchText.noResults : searchText.emptyKeyword;
   if (m.view === "external" && !state.value?.folder)
     return "从「文件」选择音乐文件夹，原文件保留在原处。";
   if (m.view === "downloads") return "在播放页点下载，将歌曲保存到本机。";
@@ -166,7 +238,7 @@ watch(
   () => m.current?.entryId,
   () => {
     saving.value = false;
-    collecting.value = false;
+    if (!menuSong.value) collecting.value = false;
   },
 );
 watch(
@@ -184,12 +256,88 @@ watch(
 /** 不同数据源独立加载，保留上一次的搜索输入 */
 function open(view: Collection, keyword = "") {
   m.player = false;
+  stack.value = [];
+  returning = undefined;
+  detailTab.value = "songs";
   list.value?.scrollTo(0, 0);
   m.browse(
     isPlatform(view) ? platform.value : view,
     isPlatform(view) ? search.value.trim() : keyword,
   );
 }
+
+/** 导航只保留定位信息，曲目与封面由核心按版本恢复 */
+function visit(view: Collection, target?: MobileTarget) {
+  const page = list.value;
+  stack.value = [
+    ...(stack.value.length === 5 ? [stack.value[0], ...stack.value.slice(-3)] : stack.value),
+    {
+      view: m.view,
+      query: m.query,
+      revision: m.busy ? undefined : m.revision,
+      target: m.target,
+      top: page?.scrollTop ?? 0,
+      left: Array.from(page?.querySelectorAll(".strip") ?? [], (el) => el.scrollLeft),
+      detailTab: detailTab.value,
+    },
+  ];
+  returning = undefined;
+  detailTab.value = "songs";
+  m.player = false;
+  menuIndex.value = undefined;
+  m.browse(view, "", false, target);
+}
+
+/** 详情导航不向原生桥传递封面或其他卡片字段 */
+function detail({ source, kind, id, title }: MobileTarget) {
+  visit("detail", { source, kind, id, title });
+}
+
+/** 返回时保留搜索平台、分类及已加载的页数 */
+function back() {
+  const last = stack.value.at(-1);
+  if (!last) return;
+  stack.value = stack.value.slice(0, -1);
+  returning = last;
+  detailTab.value = last.detailTab;
+  m.browse(last.view, last.query, false, last.target, last.revision);
+}
+
+/** 等待路由过渡和数据同时就绪再还原纵向与横向位置 */
+watch(
+  [list, () => m.busy],
+  ([el, busy]) => {
+    if (!returning || !el || busy || el.dataset.route !== routeKey.value) return;
+    el.scrollTop = returning.top;
+    el.querySelectorAll(".strip").forEach((node, i) => (node.scrollLeft = returning?.left[i] ?? 0));
+    returning = undefined;
+  },
+  { flush: "post" },
+);
+
+/** 分类共用关键词，切换分类时重置分页 */
+function switchKind(kind: string) {
+  if (!kinds.some((item) => item.key === kind)) return;
+  m.category = kind as SearchKind;
+  open(platform.value);
+}
+
+/** 歌曲菜单只对打开时的曲目执行操作 */
+function songAction(type: "select" | "like" | "append" | "playNext" | "addTo", value?: string) {
+  if (menuIndex.value === undefined || !menuSong.value) return;
+  m.edit(type, menuIndex.value, undefined, value);
+  menuIndex.value = undefined;
+}
+
+watch(
+  () => [m.revision, m.view],
+  () => {
+    if (menuIndex.value !== undefined) {
+      menuIndex.value = undefined;
+      collecting.value = false;
+    }
+  },
+);
 
 /** 切换平台沿用当前搜索词 */
 function switchPlatform(value: string) {
@@ -221,10 +369,13 @@ function saveAudio(type: "download" | "cache" | "deleteDownload") {
 /** 使用当前曲目新建或加入本机歌单 */
 function collect(value: string) {
   if (!value.trim()) return;
-  send({ type: "collect", name: value.trim() });
+  if (menuSong.value) songAction("addTo", value.trim());
+  else {
+    send({ type: "collect", name: value.trim() });
+    m.notice("已加入歌单");
+  }
   collecting.value = false;
   name.value = "";
-  m.notice("已加入歌单");
 }
 </script>
 
@@ -232,183 +383,242 @@ function collect(value: string) {
   <template v-if="state">
     <main ref="shell" class="shell" :class="{ recessed: m.player, dragging }" :inert="m.player">
       <header class="bar">
-        <strong class="brand">
+        <button v-if="stack.length" aria-label="返回" @click="back">
+          <IconLucideChevronLeft />
+        </button>
+        <strong v-else class="brand">
           <SLogo :size="29" />
           SPlayer
         </strong>
+        <button
+          v-if="m.view === 'home' || inDetail"
+          class="ml-auto"
+          aria-label="刷新"
+          :disabled="m.busy"
+          @click="m.browse()"
+        >
+          <Refresh :class="{ 'animate-spin': m.busy }" />
+        </button>
         <button aria-label="音乐账号" @click="send({ type: 'accounts' })"><Account /></button>
       </header>
-      <Transition name="route-fade" mode="out-in">
-        <section :key="tab.view" ref="list" class="scroll">
-          <div class="heading">
-            <h1>{{ tab.name }}</h1>
-            <SButton
-              v-if="!searching"
-              circle
-              variant="secondary"
-              :size="44"
-              aria-label="刷新"
-              :disabled="m.busy"
-              @click="m.browse()"
-            >
-              <template #icon><Refresh :class="{ 'animate-spin': m.busy }" /></template>
-            </SButton>
-          </div>
-          <div v-if="tab.view === 'local'" class="chips">
-            <button
-              v-for="s in sections"
-              :key="s.view"
-              :aria-pressed="m.view === s.view"
-              :class="{ chosen: m.view === s.view }"
-              @click="open(s.view)"
-            >
-              <component :is="s.icon" />
-              {{ s.name }}
-            </button>
-            <button
-              v-for="p in state.playlists"
-              :key="p"
-              :class="{ chosen: m.view === 'playlist' && m.query === p }"
-              @click="open('playlist', p)"
-            >
-              <Queue />
-              {{ p }}
-            </button>
-          </div>
-          <div v-if="m.view === 'external'" class="account">
-            <span>{{ state.folder || "未选择文件夹" }}</span>
-            <button @click="send({ type: 'folder' })">
-              {{ state.folder ? "重新授权" : "选择目录" }}
-            </button>
-          </div>
-          <div v-if="m.view === 'downloads'" class="account">
-            <span>{{ state.transfer || "本机离线音乐" }}</span>
-            <button v-if="state.transfer" @click="send({ type: 'cancelDownload' })">
-              取消任务
-            </button>
-            <button v-else @click="send({ type: 'clearCache' })">清空缓存</button>
-          </div>
-          <div v-if="searching" class="platform-tabs">
-            <STabs
-              :model-value="platform"
-              :tabs="platformTabs"
-              type="segment"
-              round
-              @update:model-value="switchPlatform"
-            />
-          </div>
-          <form v-if="searching" class="search" @submit.prevent="open(platform)">
-            <input
-              v-model="search"
-              maxlength="120"
-              type="search"
-              enterkeyhint="search"
-              placeholder="歌名、歌手"
-              :aria-label="'搜索 ' + PLATFORM_SHORT_NAME[platform]"
-            />
-            <button aria-label="搜索"><Search /></button>
-          </form>
-          <div v-if="m.view === 'streaming' || searching" class="account">
-            {{
-              m.view === "streaming"
-                ? state.server || "尚未添加服务器"
-                : PLATFORM_SHORT_NAME[platform] +
-                  (state.signedIn[platform] ? " · 已配置会话" : " · 游客")
-            }}
-            <button @click="send({ type: 'accounts' })">账号设置</button>
-          </div>
-          <div class="summary">
-            <b>{{ m.view === "playlist" ? m.query : labels[m.view] }}</b>
-            <span>{{ m.total }} 首</span>
-            <SButton
-              v-if="m.total"
-              type="primary"
-              variant="secondary"
-              round
-              aria-label="播放全部"
-              @click="m.edit('select', 0)"
-            >
-              <template #icon><IconLucidePlay /></template>
-              播放全部
-            </SButton>
-          </div>
-          <div v-if="!m.tracks.length" class="empty" role="status">
-            <template v-if="m.busy">
-              <SLoading class="size-9 text-primary/70" />
-              <p>正在读取…</p>
-            </template>
-            <template v-else-if="m.loadError">
-              <IconLucideTriangleAlert class="size-14 text-red-500/50" />
-              <p>{{ m.loadError }}</p>
-              <SButton variant="secondary" @click="m.browse()">
-                <template #icon><IconLucideRotateCw /></template>
-                重试
-              </SButton>
-            </template>
-            <template v-else>
-              <IconLucideSearchX v-if="searching && m.query" class="size-14 opacity-30" />
-              <Search v-else-if="searching" class="size-14 opacity-30" />
-              <IconLucideMusic v-else class="size-12 opacity-30" />
-              <p>{{ empty }}</p>
+      <Transition :name="stack.length ? 'route-slide' : 'route-fade'" mode="out-in">
+        <section
+          :key="routeKey"
+          ref="list"
+          :data-route="routeKey"
+          class="scroll"
+          @scroll.passive="onScroll"
+        >
+          <ExploreHome v-if="m.view === 'home'" @open="detail" @visit="visit" />
+          <template v-else>
+            <DetailHeader v-if="inDetail" :collapsed="collapsed" />
+            <div v-else class="heading">
+              <h1>
+                {{
+                  searching
+                    ? searchText.title
+                    : (tabs.find((t) => t.view === m.view)?.name ?? labels[m.view])
+                }}
+              </h1>
               <SButton
-                v-if="m.view === 'streaming' && !state.server"
-                type="primary"
+                v-if="!searching"
+                circle
                 variant="secondary"
-                @click="send({ type: 'accounts' })"
-              >
-                <template #icon><Server /></template>
-                添加服务器
-              </SButton>
-              <SButton
-                v-if="m.view === 'local'"
-                type="primary"
-                variant="secondary"
+                :size="44"
+                aria-label="刷新"
+                :disabled="m.busy"
                 @click="m.browse()"
               >
-                <template #icon><Refresh /></template>
-                刷新本机音乐
+                <template #icon><Refresh :class="{ 'animate-spin': m.busy }" /></template>
               </SButton>
-            </template>
-          </div>
-          <article
-            v-for="(song, i) in m.tracks"
-            :key="song.entryId ?? song.source + ':' + song.id"
-            :class="songRowClass(false, isCurrent(song, i))"
-            :aria-current="isCurrent(song, i)"
-          >
-            <button class="row" @click="m.edit('select', i)">
-              <span class="num">
-                <IconLucideMusic v-if="isCurrent(song, i)" />
-                <template v-else>{{ i + 1 }}</template>
-              </span>
-              <SImg class="track-cover size-12 rounded-lg shrink-0" :src="song.thumbnail" />
-              <span class="label">
-                <b :class="{ 'text-primary': isCurrent(song, i) }">
-                  {{ song.title }}
-                </b>
-                <small>
-                  {{ song.artist || (song.source === "local" ? "本地音乐" : "未知歌手")
-                  }}{{ song.album ? " · " + song.album : "" }}
-                </small>
-              </span>
-              <small v-if="song.duration">{{ time(song.duration) }}</small>
-            </button>
-            <template v-if="m.view === 'queue'">
-              <button aria-label="上移" :disabled="i === 0" @click="m.edit('move', i, i - 1)">
-                <Up />
+            </div>
+            <div
+              v-if="!inDetail && !searching && !['streaming', 'queue'].includes(m.view)"
+              class="chips"
+            >
+              <button
+                v-for="s in sections"
+                :key="s.view"
+                :aria-pressed="m.view === s.view"
+                :class="{ chosen: m.view === s.view }"
+                @click="open(s.view)"
+              >
+                <component :is="s.icon" />
+                {{ s.name }}
               </button>
-              <button aria-label="移除" @click="m.edit('remove', i)"><Close /></button>
+              <button
+                v-for="p in state.playlists"
+                :key="p"
+                :class="{ chosen: m.view === 'playlist' && m.query === p }"
+                @click="open('playlist', p)"
+              >
+                <Queue />
+                {{ p }}
+              </button>
+            </div>
+            <div v-if="m.view === 'external'" class="account">
+              <span>{{ state.folder || "未选择文件夹" }}</span>
+              <button @click="send({ type: 'folder' })">
+                {{ state.folder ? "重新授权" : "选择目录" }}
+              </button>
+            </div>
+            <div v-if="m.view === 'downloads'" class="account">
+              <span>{{ state.transfer || "本机离线音乐" }}</span>
+              <button v-if="state.transfer" @click="send({ type: 'cancelDownload' })">
+                取消任务
+              </button>
+              <button v-else @click="send({ type: 'clearCache' })">清空缓存</button>
+            </div>
+            <div v-if="searching" class="platform-tabs">
+              <STabs
+                :model-value="platform"
+                :tabs="platformTabs"
+                type="segment"
+                round
+                @update:model-value="switchPlatform"
+              />
+            </div>
+            <form v-if="searching" class="search" @submit.prevent="open(platform)">
+              <input
+                v-model="search"
+                maxlength="120"
+                type="search"
+                enterkeyhint="search"
+                :placeholder="mobile.search"
+                :aria-label="'搜索 ' + PLATFORM_SHORT_NAME[platform]"
+              />
+              <button aria-label="搜索"><Search /></button>
+            </form>
+            <div v-if="m.view === 'streaming' || searching" class="account">
+              {{
+                m.view === "streaming"
+                  ? state.server || "尚未添加服务器"
+                  : PLATFORM_SHORT_NAME[platform] +
+                    (state.signedIn[platform] ? " · 已配置会话" : " · 游客")
+              }}
+              <button @click="send({ type: 'accounts' })">账号设置</button>
+            </div>
+            <STabs
+              v-if="searching"
+              :tabs="kinds"
+              :model-value="m.category"
+              justify-content="space-between"
+              @update:model-value="switchKind"
+            />
+            <div v-else-if="m.target?.kind === 'artist' && m.cards.length" class="mt-4">
+              <STabs v-model="detailTab" :tabs="detailTabs" />
+            </div>
+            <DiscoveryGrid
+              v-if="showCards && m.cards.length"
+              :items="m.cards"
+              class="mt-4"
+              @open="detail"
+            />
+            <div v-if="!showCards && (!searching || m.query)" class="summary">
+              <b>
+                {{ m.view === "playlist" ? m.query : inDetail ? artistText.songs : labels[m.view] }}
+              </b>
+              <span>{{ m.total }} 首</span>
+              <SButton
+                v-if="m.tracks.length"
+                type="primary"
+                variant="secondary"
+                round
+                :aria-label="
+                  searching && m.total > m.tracks.length ? mobile.playLoaded : '播放全部'
+                "
+                @click="m.edit('select', 0)"
+              >
+                <template #icon><IconLucidePlay /></template>
+                {{ searching && m.total > m.tracks.length ? mobile.playLoaded : "播放全部" }}
+              </SButton>
+            </div>
+            <div v-if="showCards ? !m.cards.length : !m.tracks.length" class="empty" role="status">
+              <template v-if="m.busy">
+                <SLoading class="size-9 text-primary/70" />
+                <p>正在读取…</p>
+              </template>
+              <template v-else-if="m.loadError">
+                <IconLucideTriangleAlert class="size-14 text-red-500/50" />
+                <p>{{ m.loadError }}</p>
+                <SButton variant="secondary" @click="m.browse()">
+                  <template #icon><IconLucideRotateCw /></template>
+                  重试
+                </SButton>
+              </template>
+              <template v-else>
+                <IconLucideSearchX v-if="searching && m.query" class="size-14 opacity-30" />
+                <Search v-else-if="searching" class="size-14 opacity-30" />
+                <IconLucideMusic v-else class="size-12 opacity-30" />
+                <p>{{ empty }}</p>
+                <SButton
+                  v-if="m.view === 'streaming' && !state.server"
+                  type="primary"
+                  variant="secondary"
+                  @click="send({ type: 'accounts' })"
+                >
+                  <template #icon><Server /></template>
+                  添加服务器
+                </SButton>
+                <SButton
+                  v-if="m.view === 'local'"
+                  type="primary"
+                  variant="secondary"
+                  @click="m.browse()"
+                >
+                  <template #icon><Refresh /></template>
+                  刷新本机音乐
+                </SButton>
+              </template>
+            </div>
+            <template v-if="!showCards">
+              <article
+                v-for="(song, i) in m.tracks"
+                :key="song.entryId ?? song.source + ':' + song.id + ':' + i"
+                :class="songRowClass(false, isCurrent(song, i))"
+                :aria-current="isCurrent(song, i)"
+              >
+                <button
+                  class="row"
+                  @click="m.edit('select', i)"
+                  @contextmenu.prevent="menuIndex = i"
+                >
+                  <span class="num">
+                    <IconLucideMusic v-if="isCurrent(song, i)" />
+                    <template v-else>{{ i + 1 }}</template>
+                  </span>
+                  <SImg class="track-cover size-12 rounded-lg shrink-0" :src="song.thumbnail" />
+                  <span class="label">
+                    <b :class="{ 'text-primary': isCurrent(song, i) }">
+                      {{ song.title }}
+                    </b>
+                    <small>
+                      {{ song.artist || (song.source === "local" ? "本地音乐" : "未知歌手")
+                      }}{{ song.album ? " · " + song.album : "" }}
+                    </small>
+                  </span>
+                  <small v-if="song.duration">{{ time(song.duration) }}</small>
+                </button>
+                <template v-if="m.view === 'queue'">
+                  <button aria-label="上移" :disabled="i === 0" @click="m.edit('move', i, i - 1)">
+                    <Up />
+                  </button>
+                  <button aria-label="移除" @click="m.edit('remove', i)"><Close /></button>
+                </template>
+                <button :aria-label="songList.context.more" @click="menuIndex = i">
+                  <IconLucideEllipsis />
+                </button>
+              </article>
             </template>
-            <button v-else aria-label="加入队列" @click="m.edit('append', i)"><Plus /></button>
-          </article>
-          <button
-            v-if="m.tracks.length < m.total"
-            class="more"
-            :disabled="m.busy"
-            @click="m.browse(m.view, m.query, true)"
-          >
-            加载更多
-          </button>
+            <button
+              v-if="showCards ? searching && m.cards.length < m.total : m.tracks.length < m.total"
+              class="more"
+              :disabled="m.busy"
+              @click="m.browse(m.view, m.query, true)"
+            >
+              加载更多
+            </button>
+          </template>
         </section>
       </Transition>
       <footer>
@@ -545,11 +755,19 @@ function collect(value: string) {
                 <div class="credits">
                   <small>
                     <IconLucideMic />
-                    <span>{{ track.artist || "未知歌手" }}</span>
+                    <span v-if="artistLinks.length" class="artist-links">
+                      <button v-for="link in artistLinks" :key="link.id" @click="detail(link)">
+                        {{ link.title }}
+                      </button>
+                    </span>
+                    <span v-else>{{ track.artist || "未知歌手" }}</span>
                   </small>
                   <small v-if="track.album">
                     <IconLucideDisc3 />
-                    <span>{{ track.album }}</span>
+                    <button v-if="albumLink" class="truncate" @click="detail(albumLink)">
+                      {{ track.album }}
+                    </button>
+                    <span v-else>{{ track.album }}</span>
                   </small>
                 </div>
               </div>
@@ -710,25 +928,75 @@ function collect(value: string) {
             </section>
           </div>
         </Transition>
-        <Transition name="drawer">
-          <div v-if="collecting" class="shade" @click.self="collecting = false">
-            <section class="sheet">
-              <div class="heading">
-                <h2>加入歌单</h2>
-                <button aria-label="关闭" @click="collecting = false"><Close /></button>
-              </div>
-              <form class="search" @submit.prevent="collect(name)">
-                <input v-model="name" maxlength="50" placeholder="新歌单名称" />
-                <button aria-label="创建歌单"><Plus /></button>
-              </form>
-              <button v-for="p in state.playlists" :key="p" @click="collect(p)">
-                <Queue />
-                {{ p }}
-              </button>
-            </section>
-          </div>
-        </Transition>
       </section>
+    </Transition>
+    <Transition name="drawer">
+      <div
+        v-if="menuSong && !collecting"
+        class="shade panel overlay"
+        @click.self="menuIndex = undefined"
+      >
+        <section class="sheet" role="dialog" :aria-label="songList.context.more">
+          <div class="heading">
+            <SImg class="size-12 rounded-lg shrink-0" :src="menuSong.thumbnail" />
+            <div class="label ml-3 flex-1 min-w-0">
+              <b>{{ menuSong.title }}</b>
+              <small>{{ menuSong.artist }}</small>
+            </div>
+            <button aria-label="关闭" @click="menuIndex = undefined"><Close /></button>
+          </div>
+          <button @click="songAction('select')">
+            <Play />
+            {{ songList.context.play }}
+          </button>
+          <button @click="songAction('playNext')">
+            <IconLucideListStart />
+            {{ songList.context.playNext }}
+          </button>
+          <button v-if="m.view !== 'queue'" @click="songAction('append')">
+            <IconLucideListPlus />
+            {{ mobile.queue }}
+          </button>
+          <button @click="songAction('like')">
+            <Heart />
+            {{ menuFavorite ? mobile.unlike : mobile.like }}
+          </button>
+          <button @click="collecting = true">
+            <Queue />
+            {{ mobile.collect }}
+          </button>
+          <button v-for="link in menuSong.links" :key="link.kind + link.id" @click="detail(link)">
+            <IconLucideMic v-if="link.kind === 'artist'" />
+            <IconLucideDisc3 v-else />
+            <span class="truncate">
+              {{ link.kind === "artist" ? mobile.viewArtist : mobile.viewAlbum }} · {{ link.title }}
+            </span>
+          </button>
+        </section>
+      </div>
+    </Transition>
+    <Transition name="drawer">
+      <div
+        v-if="collecting"
+        class="shade overlay"
+        :class="{ panel: !m.player }"
+        @click.self="collecting = false"
+      >
+        <section class="sheet">
+          <div class="heading">
+            <h2>加入歌单</h2>
+            <button aria-label="关闭" @click="collecting = false"><Close /></button>
+          </div>
+          <form class="search" @submit.prevent="collect(name)">
+            <input v-model="name" maxlength="50" placeholder="新歌单名称" />
+            <button aria-label="创建歌单"><IconLucidePlus /></button>
+          </form>
+          <button v-for="p in state.playlists" :key="p" @click="collect(p)">
+            <Queue />
+            {{ p }}
+          </button>
+        </section>
+      </div>
     </Transition>
     <Transition name="toast">
       <div v-if="m.error" class="notice" role="status">{{ m.error }}</div>

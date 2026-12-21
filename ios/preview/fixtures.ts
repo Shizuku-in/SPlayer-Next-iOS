@@ -1,3 +1,4 @@
+import type { MobileCard, MobileTarget, DiscoveryKind, SearchKind } from "@shared/types/mobile";
 import type { Platform } from "@shared/types/platform";
 import type { Track } from "@shared/types/player";
 
@@ -56,7 +57,7 @@ export const host = {
 export async function call(method: string, value: number | { path: string; position: number }) {
   if (method === "lookup") return [];
   if (["download", "deleteDownload", "clearCache"].includes(method)) return;
-  if (method === "scan") return tracks;
+  if (method === "scan") return [...tracks];
   if (method === "prepare") return true;
   if (method === "load" && typeof value === "object") {
     audio.generation++;
@@ -77,17 +78,101 @@ export async function call(method: string, value: number | { path: string; posit
 
 export const accountStatus = () => ({
   server: "示例曲库",
-  signedIn: { netease: false, qqmusic: false, kugou: false },
+  signedIn: { netease: true, qqmusic: false, kugou: false },
   accountRevision: 0,
   quality: "hq",
   cellular: false,
 });
 export const syncServer = async () => tracks.map((t) => ({ ...t, source: "streaming" }));
-export const searchOnline = async (source: Platform, query: string) =>
-  tracks
-    .filter((t) => (t.title + t.artists[0].name).toLowerCase().includes(query.toLowerCase()))
-    .map((t) => ({ ...t, source }));
-export const searchNcm = (query: string) => searchOnline("netease", query);
+export const pageSize = 3;
+/** 保留预览曲目的本地时钟身份，补上平台详情跳转 */
+function online(t: Track, source: Platform): Track {
+  return {
+    ...t,
+    source,
+    artists: t.artists.map((a) => ({
+      ...a,
+      id: String(tracks.findIndex((song) => song.artists[0].name === a.name) + 1),
+    })),
+    album: t.album?.name
+      ? {
+          ...t.album,
+          id: String(tracks.findIndex((song) => song.album?.name === t.album?.name) + 1),
+        }
+      : undefined,
+  };
+}
+
+const playlists = ["晚风里的旋律", "海边散步", "日落时分", "城市夜航", "春日来信", "山野回响"];
+/** 分类卡片与歌曲使用同一套离线封面 */
+function covers(source: Platform, kind: DiscoveryKind): MobileCard[] {
+  const items = new Map<string, MobileCard>();
+  for (const [i, t] of tracks.entries()) {
+    const title =
+      kind === "playlist" ? playlists[i] : kind === "artist" ? t.artists[0].name : t.album?.name;
+    if (!title || items.has(title) || !t.cover) continue;
+    items.set(title, {
+      kind,
+      source,
+      title,
+      id: String(i + 1),
+      cover: t.cover,
+      subtitle: kind === "album" ? t.artists[0].name : "",
+      trackCount: 0,
+    });
+  }
+  return [...items.values()];
+}
+
+/** 缩短单页以便离线验证翻页和返回定位 */
+export async function searchCatalog(
+  source: Platform,
+  keyword: string,
+  kind: SearchKind,
+  offset: number,
+) {
+  const word = keyword.toLowerCase();
+  const matches = (s: string) => !!word && s.toLowerCase().includes(word);
+  if (kind === "song") {
+    const songs = tracks.filter((t) => matches(t.title + t.artists[0].name + t.album?.name));
+    return {
+      tracks: songs.slice(offset, offset + pageSize).map((t) => online(t, source)),
+      cards: [],
+      total: songs.length,
+    };
+  }
+  const cards = covers(source, kind).filter((t) => matches(t.title + t.subtitle));
+  return { tracks: [], cards: cards.slice(offset, offset + pageSize), total: cards.length };
+}
+
+export const dailySongs = async () => tracks.slice(0, 5).map((t) => online(t, "netease"));
+export const discover = async () => ({
+  cards: [
+    ...covers("netease", "playlist"),
+    ...covers("netease", "artist"),
+    ...covers("netease", "album"),
+  ],
+  daily: await dailySongs(),
+  incomplete: false,
+});
+
+/** 预览详情保留歌手、专辑与歌曲之间的真实关联 */
+export async function loadDetail(target: MobileTarget) {
+  const { source, kind, id, title } = target;
+  const item = covers(source, kind).find((c) => c.id === id)!;
+  const songs = tracks.filter((t) =>
+    kind === "artist"
+      ? t.artists[0].name === title
+      : kind === "album"
+        ? t.album?.name === title
+        : !!t.cover,
+  );
+  return {
+    tracks: songs.map((t) => online(t, source)),
+    header: { ...item, trackCount: songs.length },
+    cards: kind === "artist" ? covers(source, "album").filter((c) => c.subtitle === title) : [],
+  };
+}
 export const resolveSource = async (t: Track) => ({
   path: t.path,
   url: t.source === "local" ? undefined : "preview",

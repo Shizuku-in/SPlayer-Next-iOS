@@ -52,6 +52,18 @@ const server = createServer(async (request, response) => {
     remote.pathname === "/cgi-bin/musics.fcg" &&
     remote.searchParams.get("sign")?.startsWith("zzc")
   ) {
+    if (JSON.parse(body).request?.param?.search_type === 3) {
+      response.end(
+        JSON.stringify({
+          code: 0,
+          request: {
+            code: 0,
+            data: { body: { item_songlist: [{ dissid: "89", dissname: "QM 歌单" }] } },
+          },
+        }),
+      );
+      return;
+    }
     const song = {
       id: 42,
       mid: "qm42",
@@ -64,6 +76,25 @@ const server = createServer(async (request, response) => {
       gzipSync(
         JSON.stringify({ code: 0, request: { code: 0, data: { body: { item_song: [song] } } } }),
       ),
+    );
+  } else if (remote.pathname === "/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg") {
+    response.end(
+      JSON.stringify({
+        cdlist: [
+          { dissname: "QM 歌单", songlist: [{ songmid: "qm42", songname: "QM 单曲", songid: 42 }] },
+        ],
+      }),
+    );
+  } else if (remote.pathname === "/v1/search/album") {
+    response.end(JSON.stringify({ data: { lists: [{ albumid: 89, albumname: "KG 专辑" }] } }));
+  } else if (remote.pathname === "/kmr/v2/albums") {
+    response.end(JSON.stringify({ data: [{ album_name: "KG 专辑" }] }));
+  } else if (remote.pathname === "/v1/album_audio/lite") {
+    response.end(
+      JSON.stringify({
+        data: [{ base: { audio_name: "KG 单曲", audio_id: 42 }, audio_info: { hash: "kg42" } }],
+        total: 1,
+      }),
     );
   } else if (remote.pathname === "/cgi-bin/musicu.fcg") {
     const query = JSON.parse(body);
@@ -134,9 +165,53 @@ const server = createServer(async (request, response) => {
         Items: remote.searchParams.get("StartIndex") === "0" ? [{ Id: "a", Name: "远端" }] : [],
       }),
     );
-  } else if (request.url === "/eapi/search/get") {
+  } else if (remote.pathname.startsWith("/weapi/")) {
+    const item = { id: 89, name: "专辑", picUrl: "https://p1.music.126.net/album.jpg" };
+    const song = { id: 41, name: "第一首", al: item, ar: [{ id: 77, name: "歌手" }] };
+    const routes: Record<string, unknown> = {
+      "/weapi/personalized/playlist": { result: [{ ...item, name: "歌单" }] },
+      "/weapi/artist/top": { artists: song.ar },
+      "/weapi/album/new": { albums: [item] },
+      "/weapi/v1/discovery/recommend/resource": { recommend: [{ ...item, name: "专属歌单" }] },
+      "/weapi/v3/discovery/recommend/songs": { data: { dailySongs: [song] } },
+      "/weapi/v1/artist/77": { artist: song.ar[0], hotSongs: [song] },
+      "/weapi/artist/albums/77": { hotAlbums: [item] },
+      "/weapi/v1/album/89": { album: item, songs: [song] },
+    };
+    if (!routes[remote.pathname]) response.writeHead(404).end();
+    else response.end(JSON.stringify({ code: 200, ...(routes[remote.pathname] as object) }));
+  } else if (request.url === "/eapi/v6/playlist/detail") {
+    response.end(
+      JSON.stringify({
+        code: 200,
+        playlist: {
+          id: 89,
+          name: "歌单",
+          tracks: [{ id: 41, name: "第一首" }],
+          trackIds: [{ id: 42 }, { id: 41 }],
+        },
+      }),
+    );
+  } else if (request.url === "/eapi/v3/song/detail") {
+    response.end(JSON.stringify({ code: 200, songs: [{ id: 42, name: "第二首" }] }));
+  } else if (request.url === "/eapi/cloudsearch/pc") {
     const search = eapiReqDecrypt(params.get("params") ?? "");
-    const { s } = search?.data as { s: string };
+    const { s, type, offset } = search?.data as { s: string; type: number; offset: number };
+    if (type === 10) {
+      response.end(
+        JSON.stringify({
+          code: 200,
+          result: {
+            albumCount: 31,
+            albums: Array.from({ length: offset === 0 ? 30 : 1 }, (_, i) => ({
+              id: 89 + offset + i,
+              name: "专辑" + (offset + i),
+            })),
+          },
+        }),
+      );
+      return;
+    }
     const reply = JSON.stringify({
       code: 200,
       result: { songs: [{ id: s === "插件" ? 43 : 42, name: s }] },

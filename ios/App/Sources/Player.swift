@@ -65,7 +65,8 @@ final class Player: ObservableObject {
     func send(_ type: String, _ fields: [String: Any] = [:]) {
         guard let runtime else { return }
         if ["pause", "select", "next", "previous"].contains(type) { canReactivate = false }
-        if ["play", "next", "previous", "select", "append"].contains(type) || (fields["allowed"] as? Bool == true && canReactivate) {
+        let startsQueue = currentID == nil && ["append", "appendAll", "playNext"].contains(type)
+        if ["play", "next", "previous", "select"].contains(type) || startsQueue || (fields["allowed"] as? Bool == true && canReactivate) {
             do {
                 try session.setActive(true)
                 sampleRate = session.sampleRate
