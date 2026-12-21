@@ -218,7 +218,8 @@ pub fn scan_directories(
             continue;
         }
         let mut had_traversal_error = false;
-        for entry in WalkDir::new(dir).follow_links(true) {
+        // iOS 仅扫描已授权目录内的实体文件
+        for entry in WalkDir::new(dir).follow_links(!cfg!(target_os = "ios")) {
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) => {

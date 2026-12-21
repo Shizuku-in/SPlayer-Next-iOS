@@ -26,10 +26,7 @@ trait IntoNapiResult<T> {
 
 impl<T> IntoNapiResult<T> for anyhow::Result<T> {
     fn into_napi(self) -> napi::Result<T> {
-        self.map_err(|err| {
-            let classified = crate::error::AudioErrorKind::classify(&err);
-            Error::from_reason(classified.napi_reason(format_args!("{err:#}")))
-        })
+        self.map_err(|err| Error::from_reason(crate::error::AudioErrorKind::describe(&err)))
     }
 }
 

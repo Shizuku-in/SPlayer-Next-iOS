@@ -6,6 +6,7 @@
     "electron/main/**/*",
     "electron/preload/**/*",
     "scripts/**/*",
+    "ios/**/*.ts",
     "shared/**/*"
   ],
   "compilerOptions": {

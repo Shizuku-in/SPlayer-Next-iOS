@@ -204,7 +204,7 @@ export const createRequest = async (
     case "xeapi": {
       const session = getXeapiSession();
       xeapiGeneration = session.generation;
-      const publicKeyState = await ensureXeapiKey(cookie.deviceId);
+      const publicKeyState = await ensureXeapiKey(cookie.deviceId, options.signal);
       const xeapiOs = cookie.os === "android" ? cookie.os : "android";
       const xeapiAppver = cookie.os === "android" && cookie.appver ? cookie.appver : "9.1.65";
       const xeapiOsver = cookie.os === "android" && cookie.osver ? cookie.osver : "16";

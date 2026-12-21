@@ -124,12 +124,6 @@ impl PlaybackHandle {
         self.transition.cancel();
     }
 
-    pub fn play(&self) {
-        if let Err(error) = self.stream.play() {
-            warn!(%error, "恢复音频输出失败");
-        }
-    }
-
     pub fn pause(&self) {
         if let Err(error) = self.stream.pause() {
             warn!(%error, "暂停音频输出失败");

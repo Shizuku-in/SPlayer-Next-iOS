@@ -1,4 +1,9 @@
-import type Database from "better-sqlite3";
+/** 建表和迁移依赖的同步 SQLite 操作 */
+export interface SchemaDatabase {
+  exec(sql: string): unknown;
+  pragma(sql: string, options?: { simple: boolean }): unknown;
+  prepare(sql: string): { all(): unknown[] };
+}
 
 /** 当前 schema 版本 */
 const SCHEMA_VERSION = 4;
@@ -6,13 +11,13 @@ const SCHEMA_VERSION = 4;
 type TableInfoRow = { name: string };
 
 /** 判断表是否存在指定列 */
-const hasColumn = (d: Database.Database, table: string, column: string): boolean => {
+const hasColumn = (d: SchemaDatabase, table: string, column: string): boolean => {
   const rows = d.prepare(`PRAGMA table_info(${table})`).all() as TableInfoRow[];
   return rows.some((r) => r.name === column);
 };
 
 /** 执行数据库迁移 */
-export const migrate = (d: Database.Database): void => {
+export const migrate = (d: SchemaDatabase): void => {
   const version = d.pragma("user_version", { simple: true }) as number;
   let v = version;
 

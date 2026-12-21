@@ -1,0 +1,35 @@
+name: SPlayerProbe
+options:
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  SPlayerProbe:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+      - path: ../dist/ios-core.bundle.js
+        buildPhase: resources
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: SPlayer Probe
+        UILaunchScreen: {}
+        UIBackgroundModes: [audio]
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: top.imsyy.splayer-next.probe
+        SWIFT_VERSION: "5.0"
+        SWIFT_OBJC_BRIDGING_HEADER: ../../native/ios-runtime/include/SPlayer.h
+        OTHER_LDFLAGS: $(inherited) -lc++ -lz -lresolv
+    dependencies:
+      - framework: ../build/SPlayerRuntime.xcframework
+        embed: false
+      - sdk: AVFoundation.framework
+      - sdk: AVFAudio.framework
+      - sdk: AudioToolbox.framework
+      - sdk: CoreAudio.framework
+      - sdk: Security.framework
+      - sdk: SystemConfiguration.framework

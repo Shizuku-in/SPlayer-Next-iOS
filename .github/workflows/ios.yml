@@ -1,0 +1,61 @@
+name: iOS
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**/ios-*"]
+  pull_request:
+    paths:
+      - "ios/**"
+      - "native/ios-runtime/**"
+      - "native/audio-engine/**"
+      - "electron/main/database/**"
+      - "electron/main/apis/netease/**"
+      - "Cargo.*"
+      - "pnpm-lock.yaml"
+      - "scripts/test-pipewire.sh"
+      - ".github/workflows/ios.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            libasound2-dev libdbus-1-dev libpipewire-0.3-dev libpulse-dev pkg-config clang \
+            pipewire pipewire-bin wireplumber dbus-daemon
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: cargo check --locked -p audio-engine --no-default-features
+      - run: pnpm test:ios
+      - run: bash scripts/test-pipewire.sh --ios
+
+  link:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+      - run: brew install xcodegen
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: bash ios/build.sh

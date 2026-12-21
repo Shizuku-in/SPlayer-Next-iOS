@@ -1,0 +1,185 @@
+# iOS 支持架构设计
+
+本文描述计划中的 iOS 架构。首版目标是锁屏后连续播放本地、NCM 和流媒体歌曲，回到前台时界面与实际播放进度一致。
+
+- 复用 Vue 3、TypeScript 数据源协议和 Rust 音频引擎，Swift 负责系统集成。后续补齐 QM、KG 和插件
+- 在现有仓库原位扩展，保留桌面构建和目录结构，方便持续同步上游 `dev`
+- 首版使用单个 App Target，提供可重签的侧载包。自签、AltStore、SideStore 和 TrollStore 的兼容性分别验证
+
+## 阶段 0 验证入口
+
+在仓库根目录安装依赖后执行。验证应用最低运行版本为 iOS 16，暂用 SwiftUI 展示本地曲目、进度和实际输出格式。
+
+- **0A** 运行 `cargo check --locked -p audio-engine --no-default-features`。独立调用方使用 `audio_engine::playback::Playback`，桌面仍默认开启 `napi-binding`
+- **0B** 在装有 Xcode 和 XcodeGen 的 Mac 上运行 `rustup target add aarch64-apple-ios aarch64-apple-ios-sim` 和 `bash ios/build.sh`。脚本生成 XCFramework，并分别构建两个目标。用 Xcode 打开 `ios/App/SPlayerProbe.xcodeproj`，选择签名团队后运行。用「文件」拷入音乐，扫描并播放，再验证锁屏、打断和路由切换
+- **0C** 在 Linux 上运行 `pnpm test:ios`，用真实业务包验证旧库迁移、NCM 搜索与取链、超时和取消。HTTP 使用本地测试响应，不需要账号。随后运行 `bash scripts/test-pipewire.sh --ios` 验证顺序连播与打断恢复。线上服务和真机表现需单独验证
+
+## 进程与职责
+
+**前后台始终由 `ios-core` 管理播放队列和播放意图。** 系统可以挂起或回收 WebContent 进程，播放控制无需移交。
+
+```text
+WebContent 进程
+  Vue + Pinia + AMLL
+        ↕ window.api（命令、快照与事件）
+App 进程
+  Swift Bridge ───────────┐
+  MPRemoteCommandCenter ──┴─→ ios-core / PlaybackController
+                                  ↕ RuntimeHost
+                              Rust 音频引擎、网络、存储
+                              Swift 音频会话、锁屏信息、文件授权
+```
+
+`ios-core.bundle.js` 在 App 进程内的 `rquickjs` 工作线程运行，`PlaybackController` 是其播放入口。Rust 引擎提供实际播放状态、位置和曲目交接结果。Swift 将 `MPRemoteCommandCenter` 的命令送到同一入口，并根据已确认的状态更新 `MPNowPlayingInfoCenter`。
+
+[后台音频模式](https://developer.apple.com/documentation/avfoundation/configuring-your-app-for-media-playback)支持锁屏播放。暂停、长时间断流或内存压力下，系统仍可能挂起或终止 App，不能依赖定时器常驻。
+
+## 播放控制与恢复
+
+### 从桌面端复用什么
+
+| 现有实现                                                         | iOS 处理                                                                   |
+| ---------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `src/core/player/{events,index}.ts`                              | 提取曲终、单曲循环、随机重排、失败恢复和预载交接规则，由核心执行           |
+| `src/stores/queue.ts`、`src/core/player/candidate.ts`            | 复用队列项与候选计算，核心保存实际顺序和洗牌前顺序                         |
+| `src/services/{audioSource,nextTrackPreloader}.ts`               | 分离 Pinia、提示和 `window.api` 依赖，把音质、账号状态和可用数据源显式传入 |
+| `src/services/playback.ts`                                       | 保留界面播放时间插值，供歌词和进度条使用                                   |
+| `electron/main/services/{streaming/playback,neteaseScrobble}.ts` | 复用播放会话与上报规则，统一由引擎事件驱动                                 |
+
+### 命令与快照
+
+- **队列**由核心串行修改。每项使用独立的 `entryId`，允许同一首歌重复入队，保留 `PlaybackQueueItem` 的来源上下文。增删、移动、洗牌和模式变化递增 `queueRevision`。基于旧版本的编辑被拒绝，界面重新拉取快照
+- **切歌**时取消与新目标冲突的取链和预载任务。异步结果提交前核对目标项、操作代次和最新暂停意图。按 `playbackGeneration` 过滤引擎事件，过渡完成后忽略上一曲迟到的 `ended`
+- **预载**在当前曲播放期间进行。交接前检查候选、媒体身份、音质和 `refreshAt`，匹配时复用预载槽位。遇到 `sourceError` 时按错误类型从已确认的进度恢复，限制重试次数。无可用音源时停止并保留失败原因，避免整队循环重试
+- **统计**从实际播放开始，每轮只结算一次。单曲循环开启新一轮，暂停续播和同曲换源保留本轮进度。预载、取消和失败的加载不记播放历史
+- **快照**包含队列版本、当前队列项、播放模式、引擎代次、状态、位置、时长和倍速。长队列按同一版本分页读取。TypeScript 与 Bridge 使用毫秒，Rust 播放接口使用秒，在宿主边界转换
+
+### 启动与重连
+
+- **App 冷启动**时，核心从 SQLite 恢复队列、当前项、模式和最近进度，按用户设置决定是否播放。播放前重新解析音源。队列修改、切歌、暂停和进入后台时保存检查点，播放期间低频更新进度
+- **界面重连**时，先订阅并暂存状态变更，再获取带序号的快照。只应用快照之后的变更，序号不连续时重新同步。可丢弃的进度和 FFT 帧不参与排序。WebContent 被回收时，Swift 通过 `webViewWebContentProcessDidTerminate` 重载页面，沿用同一重连流程
+
+iOS 启动入口跳过桌面 `initPlayer()` 中的 IndexedDB 队列恢复、索引回写、预载监听和 `installPlayStats()`，也跳过 `src/main.ts` 的 `restoreLastTrack()`。重建界面不得触发重新加载歌曲或重复上报。
+
+## Rust 音频引擎
+
+### 先分离播放 API 与 NAPI
+
+在 `native/audio-engine/` 内增加平台无关的播放接口，供桌面 NAPI 和 `native/ios-runtime/` 共用。
+
+1. 将 `src/bindings/player/` 中的加载、Seek、预载、取消、设备重建和代次校验移入共享实现。将 `InnerPlayer::stream_info()` 返回的 `JsAudioStreamInfo` 改为核心类型，绑定层负责转换
+2. 将 `napi`、`napi-derive`、`napi-build` 设为可选依赖，桌面默认开启 `napi-binding`。同步门控 `build.rs` 的 `napi_build::setup()`、`mod bindings` 和 `pub use bindings::*`
+3. 保留 `cdylib` 并增加 `rlib`。iOS 宿主以 `default-features = false` 引用引擎，将播放、扫描和标签接口封装到 Rust 静态库，向 Swift 暴露 C ABI
+
+### 输出与音频会话
+
+仓库锁定的 [CPAL 0.18.2](https://github.com/RustAudio/cpal/releases/tag/v0.18.2) 已支持 iOS CoreAudio。优先在真机验证现有输出链路。
+
+```text
+本地文件 / HttpAudioSource → FFmpeg → 重采样与 DSP → PCM 缓冲
+    → TransitionSource → 增益与静音处理 → CPAL → CoreAudio
+```
+
+- Swift 配置 `AVAudioSession` 的 `.playback` 类别和 `UIBackgroundModes = audio`，开始播放时激活会话。使用系统媒体音量和 `AVRoutePickerView`
+- 打断开始时记录播放意图并暂停。仅在系统允许、打断前正在播放且用户未暂停或切歌时恢复。验证 CPAL 的自动恢复与 Swift 通知不会重复启动输出
+- 耳机断开立即暂停。切换蓝牙、AirPlay 或车机后核对实际输出采样率与声道数，格式变化时重建输出并作废不兼容的预载缓冲
+- 若 CPAL 无法满足真机要求，再实现 `AVAudioEngine` + `AVAudioSourceNode` 后端。沿用 `TransitionSource` 的 `begin_callback()`、曲目交接与 FFT 采样，按[协商的 PCM 布局](https://developer.apple.com/documentation/avfaudio/avaudioformat)填充缓冲。实时回调只消费预备好的样本，欠载补零，禁止阻塞、分配内存或调用 JS
+
+## TypeScript 与宿主接口
+
+### 按服务选择依赖
+
+`ios/runtime/` 独立注册 iOS 支持的命令，按需引入 `electron/main/apis/`、流媒体适配器、歌词匹配、数据库迁移和查询。保留上游目录，纯逻辑需要跨端共用时再提取到 `shared/`。
+
+桌面 `ipc/player.ts` 同时依赖托盘、窗口、媒体控制和预载服务。预载又通过 AutoMix 和歌曲缓存引入 `node:child_process`、`node:stream`。iOS 构建从业务入口排除这些桌面依赖，仅隐藏界面入口无法切断依赖链。
+
+- 用 `ios/shims/` 适配路径、日志、配置和必要的 Node API。以解析后的模块路径匹配，覆盖 `./host-process` 等相对导入和 `zlib`、`node:zlib` 等不同写法
+- CI 检查最终依赖图。未适配的 Node 内置模块、Electron、桌面 Worker 或 `.node` 进入产物时构建失败，并打印引入链
+- 在真实 JS Runtime 中加载产物，验证 `Buffer`、URL、文本编码、定时器、`fetch`、`AbortSignal.timeout()`、`AbortSignal.any()`、`performance.now()` 及所需的 `Intl` 能力
+
+### RuntimeHost
+
+优先用 `rquickjs` 在 Linux 上验证业务包和 Rust 宿主，保留 `JavaScriptCore` 备选。两者都需要适配 Node API。包体、启动时间和内存以同一设备、同一播放场景的实测值为准。
+
+核心工作线程独占 JS 运行时，处理命令、定时器和 Promise 任务。网络、解码、扫描和批量数据库操作由原生层异步执行，结果通过消息返回核心线程。取消请求时中止底层任务并丢弃迟到结果。分别设置线程栈和 [QuickJS 栈上限](https://docs.rs/rquickjs/latest/rquickjs/struct.Runtime.html#method.set_max_stack_size)，用实际业务包验证。
+
+仅向可信核心注入 `__splayerHost`，按以下接口提供能力。
+
+| 接口             | 职责                                                                                                      |
+| ---------------- | --------------------------------------------------------------------------------------------------------- |
+| `http`           | 原生 HTTP 请求、代理、超时、取消和流式落盘                                                                |
+| `crypto`、`zlib` | 适配现有数据源所用的加密、随机数与压缩接口，使用桌面测试样例核对结果                                      |
+| `fs`             | 沙盒路径解析、原子写入、目录扫描和外部文件授权                                                            |
+| `sqlite`         | `rusqlite` 承接迁移与查询，覆盖 `get/all/run`、`pluck/iterate`、`pragma`、`exec`、事务及 `folder_visible` |
+| `audio`          | 播放、预载、Seek、EQ、倍速、FFT、封面和标签                                                               |
+| `opencc`         | 复用 `ferrous-opencc` 转换能力，隔离桌面 NAPI 绑定                                                        |
+| `platform`       | Swift 提供 Keychain、音频会话、锁屏元数据、文件选择与受限的网页会话操作                                   |
+
+保留桌面 SQLite 表结构与迁移逻辑。`better-sqlite3` 兼容接口仅同步执行短查询和短事务。大曲库同步分批写入暂存区，成功后一次发布，取消或失败时保留旧快照。后台查询使用隐藏目录配置快照实现 `folder_visible`，避免跨线程同步回调 JS。
+
+### WebView Bridge 与移动端
+
+iOS 复用 `shared/types/` 中的接口类型，在 `ios/bridge/` 独立实现 `window.api` 和订阅清理。桌面 preload 初始化依赖 `process`、`os` 和 `@electron-toolkit/preload`。iOS 在 Vue 启动前安装 Bridge，替换 `src/bootstrap.ts` 的窗口就绪握手，隔离设备枚举、快捷键和 `window.electron` 等桌面调用。
+
+- Swift 校验 WebView 实例、[主框架和来源](https://developer.apple.com/documentation/webkit/wkframeinfo)，按白名单分发命令并校验参数。登录页和隐藏网页使用独立配置，不注入业务 Bridge
+- 请求绑定页面会话和请求 ID。页面销毁时释放订阅、取消页面查询，已提交的播放操作继续执行。封面通过 `WKURLSchemeHandler` 处理 `cache://` 和 `streaming-cover://`，校验缓存目录边界和服务器身份，鉴权留在核心
+- `window.api.system.platform` 扩展为支持 `ios`。首版提供 `MobileLayout.vue`、底部导航、MiniPlayer、安全区和竖屏播放页，保留 AMLL 逐字歌词。核心触控区域至少为 `44 × 44 pt`
+- 小封面使用 300 px 缩略图，默认关闭复杂背景和大面积模糊。界面隐藏时停止动画、FFT 计算与高频 UI 推送，核心继续消费播放进度和状态事件
+
+## 数据源与存储
+
+### 账号与在线音乐
+
+- **凭据**覆盖流媒体密码、`database/sessions.ts` 中的 NCM / QM / KG 会话和其他登录令牌。凭据或其加密密钥存入 Keychain，数据库只存引用或密文。仅后台必需项评估使用 [AfterFirstUnlockThisDeviceOnly](https://developer.apple.com/documentation/security/ksecattraccessibleafterfirstunlockthisdeviceonly)。锁屏无法访问时保留原凭据，解锁后重试
+- **NCM** 的 `song_url` 默认使用 `xeapi`。后台取链独立于 WebView。启用播放上报时，`legacy` 模式的 `scrobble` 使用网页会话，所需网页环境不可用时跳过并记录原因，不阻塞切歌。需要网页脚本的功能在独立、非持久化的 WebView 中运行
+- **QM / KG** 复用协议模块，分别验证搜索、登录续期、取链和链接过期后的恢复
+- **流媒体**复用 Subsonic / Navidrome、Jellyfin / Emby 适配器，沿用 `streaming://` 身份占位符。核心校验 `serverId`、`originalId` 和 `serverRevision`，后者对应服务器的 `mediaRevision`。账号或地址变化时隔离旧缓存、下载和预载。每次实际播放独立上报，预载和下载不上报
+- **局域网**配置 `NSLocalNetworkUsageDescription`，用户在前台测试服务器连接时触发授权。首次访问发生在后台且权限未定时，系统会拒绝请求。授权和拒绝路径需按 [Apple TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy) 在真机验证
+
+### 本地音乐
+
+配置和数据库放在 `Library/Application Support/SPlayer`，可再生成的缓存放在 `Library/Caches`。用户导入的音乐保存在 `Documents`，按需通过 `UIFileSharingEnabled` 和 `LSSupportsOpeningDocumentsInPlace` 开放给「文件」App。
+
+桌面扫描器按文件路径生成曲目 ID。[应用更新可能改变沙盒绝对路径](https://developer.apple.com/library/archive/technotes/tn2285/_index.html)，因此 iOS 使用稳定的目录 ID 和相对路径生成曲目身份，CUE 分轨额外保留分轨标识。队列、歌单与扫描索引使用同一身份，实际读写时才解析绝对路径。
+
+外部目录通过 `UIDocumentPickerViewController` 选择，目录 ID 关联[安全作用域书签](https://developer.apple.com/documentation/uikit/providing-access-to-directories)。扫描、预载和解码期间保持授权，最后一个使用者释放后结束访问。书签过期时尝试更新，授权撤销时提示重新选择，保留原曲目关联。
+
+### 插件
+
+复用 LX 兼容逻辑和 `host.ts` 权限校验。每个活跃插件按需创建独立 [Runtime](https://docs.rs/rquickjs/latest/rquickjs/struct.Runtime.html)，限制并发数、堆内存和执行时间。多个 [Context](https://docs.rs/rquickjs/latest/rquickjs/struct.Context.html) 共用同一 Runtime 时共享资源上限。
+
+插件任务与播放控制分开调度，只能通过授权接口发起请求。超时或内存超限时取消宿主请求、销毁对应 Runtime，验证核心仍能切歌。同进程隔离无法防护原生崩溃。
+
+## 目录与构建
+
+```text
+src/                     共享组件、移动布局与 iOS 启动入口
+shared/                  跨端类型与纯业务规则
+native/audio-engine/     共享播放 API、输出和桌面 NAPI 绑定
+native/ios-runtime/      Rust 静态库、JS Runtime 与宿主实现
+ios/runtime/             业务包入口、播放控制和构建脚本
+ios/shims/               平台依赖适配
+ios/bridge/              移动端 window.api 与消息协议
+ios/App/                 XcodeGen 工程与 Swift 系统集成
+```
+
+macOS CI 分别构建 `aarch64-apple-ios` 和 `aarch64-apple-ios-sim` 静态库，合并为 XCFramework。用 Swift 测试工程分别链接，覆盖 `ffmpeg_audio`、变速库及宿主依赖。正式打包使用真机产物、前端资源与 `ios-core.bundle.js`，输出供用户重签的未签名 `.ipa`。
+
+## 实施顺序与验收
+
+| 阶段           | 交付与验收                                                                                                                                                           |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0A · Rust 解耦 | Linux 运行 `cargo check -p audio-engine --no-default-features`，独立 Rust 调用方验证加载、Seek、取消和预载。桌面运行 `pnpm test:native` 与 `pnpm build:native --dev` |
+| 0B · 真机音频  | 完成双目标链接。用本地音乐验证锁屏连播、耳机拔出、来电期间手动暂停、蓝牙路由切换，再决定是否新增输出后端                                                             |
+| 0C · 业务包    | 可与 0B 并行。在 Linux 的 `rquickjs` 中跑通数据库迁移、NCM 搜索与取链，验证超时、取消和迟到响应                                                                      |
+| 1 · 首版侧载   | 接入移动布局、歌词、锁屏控制、Keychain、封面协议、NCM、流媒体和沙盒本地播放。真机完成下列首版验收                                                                    |
+| 2 · 完整数据源 | 补齐 QM、KG、NCM 网页功能、外部目录、插件、下载与缓存、蜂窝音质和手势。验证授权撤销及插件超限时的播放行为                                                            |
+| 3 · 可选增强   | 评估 Metal 背景、独立配置的 Live Activity、跨端歌单与播放记录同步、Core ML 人声分离和 AutoMix                                                                        |
+
+首版排除桌面专属窗口、托盘、全局快捷键、录音、AI Worker、本地 HTTP/WS 和 MCP 服务。真机验收以用户可观察的结果为准。
+
+- 锁屏连续播放 30 首，确认曲序、封面、进度与播放记录一致，期间无需 WebView 参与
+- 在取链、曲终和随机队尾切换前后台，穿插耳机切歌，确认旧请求不会覆盖新曲，单次播放不会重复结算
+- 播放中回收 WebContent，确认音频不中断，重建后曲目和进度一致。单独终止 App 再冷启动，确认能从检查点恢复
+- 在锁屏状态模拟链接过期、弱网和局域网中断，确认恢复或停止符合预期，凭据不会被清空
+- 覆盖安装后核对本地曲目、歌单与收藏关联。在同一设备记录包体、冷启动耗时、前后台内存和连续播放能耗

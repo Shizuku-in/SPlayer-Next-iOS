@@ -4,11 +4,22 @@ version = "0.1.0"
 edition = "2021"
 
 [lib]
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["napi-binding"]
+napi-binding = [
+  "dep:napi",
+  "dep:napi-derive",
+  "dep:napi-build",
+  "dep:tracing-subscriber",
+  "dep:tracing-appender",
+  "dep:time",
+]
 
 [dependencies]
-napi = { workspace = true, features = ["napi9", "serde-json", "tokio_rt"] }
-napi-derive = { workspace = true }
+napi = { optional = true, workspace = true, features = ["napi9", "serde-json", "tokio_rt"] }
+napi-derive = { optional = true, workspace = true }
 ffmpeg_audio = { git = "https://github.com/SPlayer-Dev/ffmpeg-audio", tag = "v0.4.0-spn.1", default-features = false, features = [
   "http",
   "tracing",
@@ -29,21 +40,18 @@ image = { version = "0.25", default-features = false, features = [
 ] }
 rustfft = "6"
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
-tracing-appender = { workspace = true }
-time = { workspace = true }
+tracing-subscriber = { workspace = true, optional = true }
+tracing-appender = { workspace = true, optional = true }
+time = { workspace = true, optional = true }
 walkdir = "2"
 tokio = { workspace = true, features = ["rt"] }
-cpal = { version = "0.18.2", default-features = false, features = [
-  "pipewire",
-  "pulseaudio",
-] }
+cpal = { version = "0.18.2", default-features = false }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-core = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-cpal = { version = "0.18.2", default-features = false, features = ["realtime-dbus"] }
+cpal = { version = "0.18.2", default-features = false, features = ["realtime-dbus", "pipewire", "pulseaudio"] }
 pipewire = { version = "0.10.0", features = ["v0_3_53"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -62,9 +70,10 @@ features = [
 ]
 
 [build-dependencies]
-napi-build = { workspace = true }
+napi-build = { optional = true, workspace = true }
 
 [dev-dependencies]
+tracing-subscriber = { workspace = true }
 httpmock = "0.8.3"
 
 [lints]

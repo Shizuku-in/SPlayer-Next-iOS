@@ -3,6 +3,7 @@ members = [
   "./native/automix-worker",
   "./native/vocal-worker",
   "./native/audio-engine",
+  "./native/ios-runtime",
   "./native/audio-capture",
   "./native/media-ctrl",
   "./native/taskbar-lyric",

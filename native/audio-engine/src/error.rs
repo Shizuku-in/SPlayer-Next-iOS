@@ -1,4 +1,4 @@
-//! NAPI 边界错误分类。
+//! 音频边界错误分类。
 //!
 //! 在 FFmpeg 将输入错误压成 EIO 前保留传输层原因。
 
@@ -42,12 +42,17 @@ impl<T> AudioResultExt<T> for anyhow::Result<T> {
 }
 
 impl AudioErrorKind {
-    /// 为 NAPI 错误附加稳定标签，保留底层错误链供日志诊断
-    pub fn napi_reason(self, message: impl std::fmt::Display) -> String {
+    /// 为宿主错误附加稳定标签，保留底层错误链供日志诊断
+    pub fn reason(self, message: impl std::fmt::Display) -> String {
         match self {
             Self::HttpStatus(status) => format!("[HttpStatus:{status}] {message}"),
             kind => format!("[{kind:?}] {message}"),
         }
+    }
+
+    /// 将底层错误格式化为跨宿主一致的消息
+    pub fn describe(error: &anyhow::Error) -> String {
+        Self::classify(error).reason(format_args!("{error:#}"))
     }
 
     /// 从显式标记或错误源类型取得稳定分类

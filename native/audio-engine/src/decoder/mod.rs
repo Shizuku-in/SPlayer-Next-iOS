@@ -3,15 +3,18 @@ mod processing;
 mod reader;
 mod stem_processing;
 use processing::run_dsp_safely;
+#[cfg(feature = "napi-binding")]
 pub(crate) use reader::HTTP_PROXY;
 use reader::{build_resamplers, open_source, run_decoding_loop, seek_reader};
 
 pub(crate) mod buffer;
 pub(crate) mod source;
 pub(crate) mod stems;
+#[cfg(any(feature = "napi-binding", test))]
 pub(crate) mod tail;
 pub(crate) mod transition_source;
 pub(crate) mod vocal_balance;
+#[cfg(any(feature = "napi-binding", test))]
 pub(crate) mod vocal_reader;
 mod vocal_resample;
 

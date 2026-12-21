@@ -12,11 +12,26 @@ done
 
 test_dir=$(mktemp -d /tmp/splayer-pipewire.XXXXXX)
 export XDG_RUNTIME_DIR="$test_dir/run"
+export XDG_CONFIG_HOME="$test_dir/config"
+export XDG_STATE_HOME="$test_dir/state"
 export PIPEWIRE_CONFIG_DIR="$test_dir/config"
 export PIPEWIRE_REMOTE=pipewire-0
 unset PIPEWIRE_PROPS
 mkdir -p "$XDG_RUNTIME_DIR" "$PIPEWIRE_CONFIG_DIR/pipewire.conf.d"
 chmod 700 "$XDG_RUNTIME_DIR"
+# WirePlumber 0.5 默认会发现物理设备，监测流可能被路由到真实麦克风
+mkdir -p "$XDG_CONFIG_HOME/wireplumber/wireplumber.conf.d"
+cat > "$XDG_CONFIG_HOME/wireplumber/wireplumber.conf.d/99-splayer.conf" <<'CONFIG'
+wireplumber.profiles = {
+  main = {
+    hardware.audio = disabled
+    hardware.bluetooth = disabled
+    hardware.video-capture = disabled
+    monitor.alsa = disabled
+    monitor.bluez = disabled
+  }
+}
+CONFIG
 config_source="${PIPEWIRE_TEST_CONFIG_SOURCE:-/usr/share/pipewire}"
 cp "$config_source/pipewire.conf" "$PIPEWIRE_CONFIG_DIR/pipewire.conf"
 cp "$config_source/client.conf" "$PIPEWIRE_CONFIG_DIR/client.conf"
@@ -71,6 +86,11 @@ pw-cli ls Node > "$test_dir/nodes.log"
 grep -q splayer-test-output "$test_dir/nodes.log"
 pw-metadata -m -n settings > "$test_dir/clock.log" 2>&1 &
 children+=("$!")
+
+cargo test -p audio-engine --no-default-features --test playback -- --include-ignored --test-threads=1
+if [[ "${1:-}" == "--ios" ]]; then
+  cargo test --locked -p ios-runtime --lib pipewire_ -- --ignored
+fi
 
 # 两组使用同一服务配置，保留每个速率的供数欠载、耗时和重建诊断。
 cargo test -p audio-engine pipewire_real_output_rate_matrix -- --ignored --nocapture --test-threads=1 2>&1 | tee "$test_dir/alone.log"

@@ -9,12 +9,15 @@ use super::buffer::AudioChunk;
 use super::vocal_resample::{VocalResampler, WING};
 
 pub(crate) const MODEL_RATE: u32 = 44_100;
+#[cfg(feature = "napi-binding")]
 pub(crate) const MAX_SEGMENT_FRAMES: usize = MODEL_RATE as usize * 16;
+#[cfg(any(feature = "napi-binding", test))]
 const MAX_SEGMENTS: usize = 4;
 const RAMP_SECONDS: f64 = 0.025;
 
 pub(crate) struct VocalSegment {
     pub start: i64,
+    #[cfg(any(feature = "napi-binding", test))]
     pub file_origin: Option<f64>,
     pub vocals: Vec<f32>,
     pub reference: Vec<f32>,
@@ -74,6 +77,7 @@ impl VocalBalance {
 
     /// 在首次分片送入 DSP 前准备设备采样率对应的插值表
     /// @param rate - 输出设备采样率
+    #[cfg(any(feature = "napi-binding", test))]
     pub fn prepare(&self, rate: u32) {
         self.resampler.get_or_init(|| VocalResampler::new(rate));
     }
@@ -100,6 +104,7 @@ impl VocalBalance {
     }
 
     /// 暂停期间无法完成淡出，仅保留恢复播放时所需的当前分片
+    #[cfg(any(feature = "napi-binding", test))]
     pub fn release_paused_lookahead(&self) {
         let mut state = self.segments.lock();
         let keep = usize::from(state.mixing);
@@ -109,6 +114,7 @@ impl VocalBalance {
     /// 获取已完成混音的源时长，后到分片不能再改变其输出
     /// @param rate - 设备采样率
     /// @returns 相对本次解码起点的秒数
+    #[cfg(any(feature = "napi-binding", test))]
     pub fn rendered_position(&self, rate: u32) -> f64 {
         self.rendered_frames.load(Ordering::Relaxed) as f64 / f64::from(rate)
     }
@@ -118,6 +124,7 @@ impl VocalBalance {
     /// @param seek_base - 未提供时间戳的格式所用的解码起点秒数
     /// @param position - 播放中的渲染位置或暂停时的听者位置，单位为秒
     /// @returns 分片被接收时为真
+    #[cfg(any(feature = "napi-binding", test))]
     pub fn push(&self, segment: VocalSegment, seek_base: f64, position: f64) -> bool {
         if let Some(origin) = segment.file_origin {
             let _ = self.file_origin.set(origin);

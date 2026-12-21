@@ -68,7 +68,7 @@ pub struct TransitionSignals {
 
 /// 归一化到交接长度的单路增益区间，控制线程负责验证
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct MixEnvelope {
+pub struct MixEnvelope {
     pub start: f32,
     pub end: f32,
 }

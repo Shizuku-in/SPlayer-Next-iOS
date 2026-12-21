@@ -46,7 +46,7 @@ pub(super) fn playback_completion_event(
             PlayerEvent::Ended
         }
         Some(kind) => PlayerEvent::SourceError {
-            reason: kind.napi_reason("播放期间输入中断"),
+            reason: kind.reason("播放期间输入中断"),
             position,
         },
         None => PlayerEvent::Ended,

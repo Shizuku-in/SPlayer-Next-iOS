@@ -71,6 +71,7 @@ impl InnerPlayer {
     /// @param frames - 有效帧数
     /// @param source - 分析时的音源身份
     /// @returns 音源仍匹配时安装窗口
+    #[cfg(any(feature = "napi-binding", test))]
     pub fn install_stems(&self, path: &str, start: f64, frames: u32, source: &str) -> Result<bool> {
         if self.current_source.as_deref() != Some(source) {
             return Ok(false);

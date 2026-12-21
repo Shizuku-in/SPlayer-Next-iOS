@@ -47,6 +47,20 @@ describe("xeapi 公钥与会话", () => {
     expect(init.headers["User-Agent"]).toContain("9.5.61");
   });
 
+  it("共享同一会话的公钥请求，单独取消的任务不会污染缓存", async () => {
+    const first = new AbortController();
+    const second = new AbortController();
+    const cancelled = ensureXeapiKey("device", first.signal);
+    const pending = ensureXeapiKey("device", second.signal);
+    const shared = ensureXeapiKey("device", second.signal);
+    first.abort();
+    expect(api.fetch.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(api.fetch.mock.calls[1][1].signal.aborted).toBe(false);
+    await expect(cancelled).rejects.toThrow();
+    await expect(Promise.all([pending, shared])).resolves.toEqual([key, key]);
+    expect(api.fetch).toHaveBeenCalledTimes(2);
+  });
+
   it("签名不匹配不会保存公钥，下次重新请求", async () => {
     api.fetch.mockResolvedValueOnce({
       json: async () => ({ code: 200, data: { encryptedData: "bad", signature: "bad" } }),

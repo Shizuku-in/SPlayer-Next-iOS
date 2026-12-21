@@ -219,6 +219,7 @@ impl Drop for AudioOutput {
 
 mod cpal_stream;
 mod device;
+#[cfg(any(feature = "napi-binding", test))]
 pub(crate) mod device_watcher;
 #[cfg(any(target_os = "linux", test))]
 mod pipewire;

@@ -70,14 +70,14 @@ impl AudioPlayer {
             tsfn.call(js_event, ThreadsafeFunctionCallMode::NonBlocking);
         });
 
-        self.inner.lock().set_event_callback(emitter);
+        self.core.on_event(emitter);
         Ok(())
     }
 
     /// 获取当前播放代次，校验原生队列里等待推送的事件
     #[napi]
     pub fn get_playback_generation(&self) -> f64 {
-        self.inner.lock().playback_generation() as f64
+        self.core.generation() as f64
     }
 
     /// 当前平台是否支持原生音频设备监听

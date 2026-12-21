@@ -18,7 +18,7 @@ impl AudioPlayer {
         if !balance.is_finite() {
             return Err(Error::from_reason("无效的人声偏向"));
         }
-        self.inner
+        self.core.inner
             .lock()
             .set_vocal_balance(balance.clamp(-1.0, 1.0) as f32);
         Ok(())
@@ -28,7 +28,7 @@ impl AudioPlayer {
     /// @returns 已提交的播放会话，尚未就绪时为空
     #[napi]
     pub fn get_vocal_balance_position(&self) -> Option<JsVocalBalancePosition> {
-        let player = self.inner.lock();
+        let player = self.core.inner.lock();
         let (generation, position, source) = player.vocal_balance_position()?;
         Some(JsVocalBalancePosition {
             generation: generation as f64,
@@ -42,7 +42,7 @@ impl AudioPlayer {
     /// @param keep - 是否沿用当前偏向
     #[napi]
     pub fn set_prepared_vocal_balance(&self, id: String, keep: bool) {
-        self.inner.lock().set_prepared_vocal_balance(&id, keep);
+        self.core.inner.lock().set_prepared_vocal_balance(&id, keep);
     }
 
     /// 校验并复制同一时间轴的人声与原曲，拒收过期会话
@@ -81,7 +81,7 @@ impl AudioPlayer {
             vocals: samples.to_vec(),
             reference: reference.to_vec(),
         };
-        let mut player = self.inner.lock();
+        let mut player = self.core.inner.lock();
         match destination {
             Either::A(generation) if generation >= 0.0 && generation.fract() == 0.0 => {
                 player.push_vocal_segment(generation as u64, segment)

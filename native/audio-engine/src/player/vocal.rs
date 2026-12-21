@@ -1,6 +1,9 @@
+#[cfg(any(feature = "napi-binding", test))]
 use crate::decoder::vocal_balance::{VocalSegment, MODEL_RATE};
 
-use super::{InnerPlayer, PlayerState, Shared};
+#[cfg(any(feature = "napi-binding", test))]
+use super::PlayerState;
+use super::{InnerPlayer, Shared};
 
 impl InnerPlayer {
     /// 根据标识查找就绪或交接中的下一曲，避免迟到的控制和分片影响新槽位
@@ -16,6 +19,7 @@ impl InnerPlayer {
 
     /// 将用户选择的人声偏向应用到已提交的播放会话
     /// @param balance - 伴奏端为负一，人声端为正一
+    #[cfg(any(feature = "napi-binding", test))]
     pub fn set_vocal_balance(&mut self, balance: f32) {
         self.vocal_balance = balance;
         if let Some(shared) = &self.shared {
@@ -51,6 +55,7 @@ impl InnerPlayer {
     /// @param id - 启动预读时的备用槽位标识
     /// @param segment - 下一曲音源上的绝对帧区间
     /// @returns 槽位仍在接收预读分片时为真
+    #[cfg(any(feature = "napi-binding", test))]
     pub fn push_prepared_vocal_segment(&mut self, id: &str, segment: VocalSegment) -> bool {
         if self.vocal_balance == 0.0 {
             return false;
@@ -69,6 +74,7 @@ impl InnerPlayer {
 
     /// 获取已提交会话的音源与绝对源时间，加载或定位途中没有可分析会话
     /// @returns 代次、源时间与实际音源
+    #[cfg(any(feature = "napi-binding", test))]
     pub fn vocal_balance_position(&self) -> Option<(u64, f64, &str)> {
         let shared = self.shared.as_ref()?;
         Some((
@@ -82,6 +88,7 @@ impl InnerPlayer {
     /// @param generation - 分析开始时的播放代次
     /// @param segment - 从源文件起点计帧的人声分片
     /// @returns 当前会话接收数据时为真
+    #[cfg(any(feature = "napi-binding", test))]
     pub fn push_vocal_segment(&self, generation: u64, segment: VocalSegment) -> bool {
         let Some(shared) = &self.shared else {
             return false;

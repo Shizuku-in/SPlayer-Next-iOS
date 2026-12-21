@@ -298,7 +298,7 @@ impl InnerPlayer {
     }
 
     /// 恢复播放；Paused 时渐入恢复；Stopped/Idle/已播完时返回 Some(source)，
-    /// 由 NAPI 绑定层走 async load 复活——网络源的打开可达数秒，不能在锁内同步执行
+    /// 由播放接口走 async load 复活——网络源的打开可达数秒，不能在锁内同步执行
     pub fn play(&mut self) -> Result<Option<String>> {
         // 如果当前在"播放"状态但实际已结束，先标记为停止
         // 此时解码线程已自然退出，stop_internal 的 join 立即返回，不会阻塞
@@ -321,8 +321,8 @@ impl InnerPlayer {
                 // sink.pause()，导致状态 Playing 但实际无声
                 self.cancel_fade();
                 if let Some(ref playback) = self.playback {
-                    playback.set_volume(0.0);
-                    playback.play();
+                    // 路由切换后原设备可能已失效，开流成功后才能发布播放状态
+                    playback.activate(0.0, false)?;
                 }
 
                 self.state = PlayerState::Playing;
@@ -613,7 +613,7 @@ impl InnerPlayer {
     }
 
     /// 获取当前真实的音频流与输出信息
-    pub fn stream_info(&self) -> crate::bindings::JsAudioStreamInfo {
+    pub fn stream_info(&self) -> crate::playback::AudioStreamInfo {
         let (device_name, is_exclusive, output_sample_rate, output_channels, output_bits) =
             if let Some(output) = &self.output {
                 (
@@ -642,7 +642,7 @@ impl InnerPlayer {
         let is_normalization_active = self.normalization_enabled;
         let is_limiter_active = is_equalizer_active || is_tempo_active || is_normalization_active;
 
-        crate::bindings::JsAudioStreamInfo {
+        crate::playback::AudioStreamInfo {
             device_name,
             is_exclusive,
             output_sample_rate,

@@ -1,4 +1,5 @@
 fn main() {
+    #[cfg(feature = "napi-binding")]
     napi_build::setup();
 
     #[cfg(target_os = "windows")]

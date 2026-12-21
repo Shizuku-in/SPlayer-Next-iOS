@@ -10,7 +10,7 @@ impl AudioPlayer {
     #[napi]
     pub async fn analyze_tail(&self, start_seconds: f64, end_seconds: f64) -> Result<Option<f64>> {
         let (source, token_handle, token) = {
-            let player = self.inner.lock();
+            let player = self.core.inner.lock();
             let token_handle = player.load_token_handle();
             let token = token_handle.load(Ordering::Acquire);
             (
