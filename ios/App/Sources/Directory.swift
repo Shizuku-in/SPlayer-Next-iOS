@@ -49,8 +49,10 @@ final class MusicDirectory {
         guard id == descriptor["id"], let data = defaults.data(forKey: "folderBookmark") else { return false }
         var stale = false
         guard let url = active[id]?.url ?? (try? URL(resolvingBookmarkData: data, options: .withoutUI,
-                  relativeTo: nil, bookmarkDataIsStale: &stale)),
-              url.path.getCString(path, maxLength: size, encoding: .utf8) else { return false }
+                  relativeTo: nil, bookmarkDataIsStale: &stale)) else { return false }
+        let bytes = url.path.utf8CString
+        guard bytes.count <= size else { return false }
+        for (offset, byte) in bytes.enumerated() { path[offset] = byte }
         if let lease = active[id] {
             active[id] = (url, lease.count + 1)
         } else {
