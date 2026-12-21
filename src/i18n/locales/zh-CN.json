@@ -305,6 +305,18 @@
     }
   },
   "mobile": {
+    "playback": {
+      "title": "播放设置",
+      "quality": "在线音质",
+      "qualityNames": { "sq": "标准", "hq": "高品", "lossless": "无损", "hi-res": "Hi-Res" },
+      "qualityHint": "仅对当前歌曲生效，实际音质取决于音源和账号权限",
+      "waiting": "已到时间，等待本曲结束",
+      "defaultQuality": "使用网络默认音质",
+      "switching": "切换中…",
+      "lyrics": "歌词与偏移",
+      "earlier": "提前",
+      "later": "延后"
+    },
     "mine": {
       "deleteCloud": "从 NCM 云盘删除",
       "filter": "搜索云盘歌曲、歌手或专辑",

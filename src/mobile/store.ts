@@ -71,7 +71,9 @@ export const useMobile = defineStore("mobile", () => {
   const player = ref(false);
 
   const lyricIndex = computed(() =>
-    parsed.value ? findLyricIndex(parsed.value.lines, position.value) : -1,
+    parsed.value
+      ? findLyricIndex(parsed.value.lines, position.value + (state.value?.offsetMs ?? 0))
+      : -1,
   );
   const revision = ref(0);
   let next = 0;
@@ -258,7 +260,7 @@ export const useMobile = defineStore("mobile", () => {
 
   /** 队列操作连同产生行号时的版本一起提交 */
   function edit(
-    type: Extract<MobileCommand, { index: number }>["type"],
+    type: Extract<MobileCommand, { index: number; view: Collection }>["type"],
     index: number,
     to?: number,
     name?: string,

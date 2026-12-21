@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import House from "~icons/lucide/house";
+import PlayerTools from "./PlayerTools.vue";
 import LibraryActions from "./LibraryActions.vue";
 import LibraryPanel from "./LibraryPanel.vue";
 import Stats from "~icons/lucide/chart-no-axes-column";
@@ -65,7 +66,11 @@ const reduced = usePreferredReducedMotion();
 const wide = useMediaQuery("(min-width: 720px) and (orientation: landscape)");
 const sideLyrics = ref(true);
 const entered = ref(false);
-const split = computed(() => wide.value && sideLyrics.value && !!m.lyric);
+const layout = computed(() => m.state?.layout ?? "classic");
+const apple = computed(() => layout.value === "apple");
+const toolsOpen = ref(false);
+const dual = computed(() => wide.value && layout.value !== "fullLyric");
+const split = computed(() => dual.value && sideLyrics.value && !!m.lyric);
 watchEffect(() =>
   document.documentElement.toggleAttribute("data-reduced-motion", reduced.value === "reduce"),
 );
@@ -112,10 +117,19 @@ const platform = ref<Platform>("netease");
 const platformTabs = ALL_PLATFORMS.map((key) => ({ key, label: PLATFORM_SHORT_NAME[key] }));
 const searching = computed(() => isPlatform(m.view));
 const saving = ref(false);
-const qualityNames = { sq: "标准", hq: "高品", lossless: "无损", "hi-res": "Hi-Res" };
+const qualityNames = mobile.playback.qualityNames;
 const name = ref("");
 const collecting = ref(false);
 const lyrics = ref(false);
+const fullCover = computed(() => layout.value === "fullCover" && (dual.value || !lyrics.value));
+watch([layout, () => m.player], () => {
+  lyrics.value = layout.value === "fullLyric";
+  sideLyrics.value = true;
+});
+watch(
+  [() => m.current?.entryId, () => m.player, () => m.state?.accountRevision],
+  () => (toolsOpen.value = false),
+);
 
 const list = ref<HTMLElement>();
 const kinds = (["song", "album", "artist", "playlist"] as const).map((key) => ({
@@ -263,7 +277,7 @@ watch(
       entered.value = false;
       saving.value = false;
       collecting.value = false;
-      lyrics.value = false;
+      lyrics.value = layout.value === "fullLyric";
     }
   },
 );
@@ -378,7 +392,7 @@ function switchPlatform(value: string) {
 
 /** 手机在封面与歌词间切换，宽屏沿用桌面经典布局 */
 function toggleLyrics() {
-  if (wide.value) sideLyrics.value = !sideLyrics.value;
+  if (dual.value) sideLyrics.value = !sideLyrics.value;
   else lyrics.value = !lyrics.value;
 }
 
@@ -737,13 +751,24 @@ function collect(value: string) {
         v-if="(m.player || dragging) && track"
         ref="panel"
         class="full"
-        :class="{ dragging, classic: wide, centered: wide && !split }"
+        :class="{
+          dragging,
+          classic: wide,
+          centered: wide && !split,
+          apple,
+          artwork: fullCover,
+          reading: lyrics && !dual && layout === 'fullLyric',
+        }"
       >
         <div class="backdrop" aria-hidden="true">
           <Transition name="fade">
             <img :key="background" :src="background" decoding="async" alt="" />
           </Transition>
         </div>
+        <template v-if="fullCover">
+          <div class="cover-mask-top" aria-hidden="true" />
+          <div class="cover-mask-bottom" aria-hidden="true" />
+        </template>
         <div class="bar">
           <SButton
             type="cover"
@@ -755,7 +780,23 @@ function collect(value: string) {
           >
             <template #icon><Down /></template>
           </SButton>
-          <strong>{{ !wide && lyrics ? "歌词" : "正在播放" }}</strong>
+          <strong v-if="!apple">{{ !dual && lyrics ? "歌词" : "正在播放" }}</strong>
+          <button v-else class="handle" aria-label="收起播放器" @click="m.player = false">
+            <span />
+          </button>
+          <SButton
+            type="cover"
+            variant="ghost"
+            circle
+            :size="44"
+            :aria-label="mobile.playback.title"
+            @click="toolsOpen = true"
+          >
+            <template #icon>
+              <IconLucideTimer v-if="state.sleep" />
+              <IconLucideEllipsis v-else />
+            </template>
+          </SButton>
           <SButton
             type="cover"
             variant="ghost"
@@ -769,8 +810,13 @@ function collect(value: string) {
         </div>
         <div class="canvas">
           <Transition name="scale-switch" mode="out-in">
-            <Lyrics v-if="lyrics && !wide" />
-            <div v-else :key="track.entryId" class="cover-frame">
+            <Lyrics v-if="lyrics && !dual" />
+            <div
+              v-else
+              :key="track.entryId"
+              class="cover-frame"
+              :class="{ 'full-cover': fullCover }"
+            >
               <button
                 class="sleeve"
                 :class="{ paused: !state.playing }"
@@ -795,8 +841,9 @@ function collect(value: string) {
                 <SMarquee fit class="min-w-0">
                   <b>{{ track.title }}</b>
                 </SMarquee>
-                <div class="tags">
+                <div v-if="!apple" class="tags">
                   <span>{{ sourceLabel }}</span>
+                  <span v-if="state.switching">{{ mobile.playback.switching }}</span>
                   <span v-if="state.rate && !state.loading">
                     {{ state.rate / 1000 }} kHz · {{ state.channels }} 声道
                   </span>
@@ -804,7 +851,7 @@ function collect(value: string) {
                 </div>
                 <div class="credits">
                   <small>
-                    <IconLucideMic />
+                    <IconLucideMic v-if="!apple" />
                     <span v-if="artistLinks.length" class="artist-links">
                       <button v-for="link in artistLinks" :key="link.id" @click="detail(link)">
                         {{ link.title }}
@@ -812,7 +859,7 @@ function collect(value: string) {
                     </span>
                     <span v-else>{{ track.artist || "未知歌手" }}</span>
                   </small>
-                  <small v-if="track.album">
+                  <small v-if="track.album && !apple">
                     <IconLucideDisc3 />
                     <button v-if="albumLink" class="truncate" @click="detail(albumLink)">
                       {{ track.album }}
@@ -835,8 +882,14 @@ function collect(value: string) {
           >
             <template #icon>
               <SIconSwap :active="state.favorite">
-                <template #on><IconMaterialSymbolsFavoriteRounded /></template>
-                <template #off><IconMaterialSymbolsFavoriteOutlineRounded /></template>
+                <template #on>
+                  <IconSpAmStarFilled v-if="apple" />
+                  <IconMaterialSymbolsFavoriteRounded v-else />
+                </template>
+                <template #off>
+                  <IconSpAmStar v-if="apple" />
+                  <IconMaterialSymbolsFavoriteOutlineRounded v-else />
+                </template>
               </SIconSwap>
             </template>
           </SButton>
@@ -857,8 +910,12 @@ function collect(value: string) {
             "
           >
             <template #icon>
+              <IconSpAmRepeatActive v-if="apple && state.mode === 'list'" />
+              <IconSpAmRepeatOne v-else-if="apple && state.mode === 'one'" />
+              <IconSpAmShuffleActive v-else-if="apple" />
               <component
                 :is="state.mode === 'list' ? Repeat : state.mode === 'one' ? One : Shuffle"
+                v-else
               />
             </template>
           </SButton>
@@ -870,11 +927,14 @@ function collect(value: string) {
             aria-label="上一首"
             @click="send({ type: 'previous' })"
           >
-            <template #icon><Prev /></template>
+            <template #icon>
+              <IconSpAmRewind v-if="apple" />
+              <Prev v-else />
+            </template>
           </SButton>
           <SButton
             type="cover"
-            variant="secondary"
+            :variant="apple ? 'ghost' : 'secondary'"
             :size="wide ? 44 : 60"
             circle
             :aria-label="state.playing || state.loading ? '暂停' : '播放'"
@@ -883,8 +943,14 @@ function collect(value: string) {
             <template #icon>
               <SLoading v-if="state.loading" />
               <SIconSwap v-else :active="state.playing">
-                <template #on><Pause /></template>
-                <template #off><Play /></template>
+                <template #on>
+                  <IconSpAmPause v-if="apple" />
+                  <Pause v-else />
+                </template>
+                <template #off>
+                  <IconSpAmPlay v-if="apple" />
+                  <Play v-else />
+                </template>
               </SIconSwap>
             </template>
           </SButton>
@@ -896,7 +962,10 @@ function collect(value: string) {
             aria-label="下一首"
             @click="send({ type: 'next' })"
           >
-            <template #icon><Next /></template>
+            <template #icon>
+              <IconSpAmForward v-if="apple" />
+              <Next v-else />
+            </template>
           </SButton>
           <SButton
             type="cover"
@@ -906,17 +975,22 @@ function collect(value: string) {
             aria-label="播放队列"
             @click="open('queue')"
           >
-            <template #icon><IconLucideListMusic /></template>
+            <template #icon>
+              <IconSpAmPlaylist v-if="apple" />
+              <IconLucideListMusic v-else />
+            </template>
           </SButton>
         </div>
         <div class="options">
           <button
-            :aria-pressed="wide ? split : lyrics"
-            :disabled="wide && !m.lyric"
+            :aria-pressed="dual ? split : lyrics"
+            :disabled="dual && !m.lyric"
             @click="toggleLyrics"
           >
-            <IconLucideTextQuote />
-            {{ wide ? "歌词" : lyrics ? "封面" : "歌词" }}
+            <IconSpAmLyricsActive v-if="apple && (dual ? split : lyrics)" />
+            <IconSpAmLyrics v-else-if="apple" />
+            <IconLucideTextQuote v-else />
+            {{ dual ? "歌词" : lyrics ? "封面" : "歌词" }}
           </button>
           <button
             v-if="track.source !== 'local'"
@@ -941,6 +1015,9 @@ function collect(value: string) {
             </select>
           </label>
         </div>
+        <Transition name="drawer">
+          <PlayerTools v-if="toolsOpen" @close="toolsOpen = false" />
+        </Transition>
         <Transition name="drawer">
           <div v-if="saving" class="shade" @click.self="saving = false">
             <section class="sheet">
@@ -1090,3 +1167,5 @@ function collect(value: string) {
     </strong>
   </main>
 </template>
+
+<style scoped src="../components/player/FullPlayer/layouts/standard/full-cover.css"></style>

@@ -1,12 +1,23 @@
 import type { Track } from "@shared/types/player";
-import type { Collection, MobileCommand, MobileMode, MobileState } from "@shared/types/mobile";
+import { isPlatform } from "@shared/types/platform";
+import { LyricMatch } from "./lyricMatch";
+import type {
+  MobileSleep,
+  MobileLayoutMode,
+  MobileQuality,
+  MobileEffects,
+  Collection,
+  MobileCommand,
+  MobileMode,
+  MobileState,
+} from "@shared/types/mobile";
 import { call, host } from "./host";
 import { Library, restore, sameTrack, summary, type Entry } from "./library";
 import {
   accountStatus,
   configure,
   fetchCover,
-  fetchLyrics,
+  resolveSource,
   scrobble,
   setNetwork,
   setPlugin,
@@ -48,7 +59,7 @@ type Command =
   | { type: "network"; cellular: boolean }
   | { type: "directory"; id: string; name: string; folders?: MobileState["folders"] }
   | { type: "configure"; accounts: Accounts };
-type Edit = Extract<MobileCommand, { index: number }>;
+type Edit = Extract<MobileCommand, { index: number; view: Collection }>;
 interface Prepared {
   id: string;
   cancel: AbortController;
@@ -102,12 +113,30 @@ export class PlaybackController {
   private session?: MediaSource["session"];
   private recorded = false;
   private retry = false;
-  private lyric = "";
+  private lyrics = new LyricMatch();
+  private requestedQuality?: MobileQuality;
+  private switching = false;
+  private sleep?: MobileSleep;
+  private timer?: AbortController;
+  private options = restore<{ layout: MobileLayoutMode; effects: MobileEffects }>("playerOptions", {
+    layout: "classic",
+    effects: {
+      enabled: false,
+      preamp: 0,
+      bands: Array(10).fill(0),
+      normalization: false,
+      pitchSync: true,
+      pitch: 0,
+    },
+  });
   private lastSave = 0;
   private lastFrame = 0;
 
   /** 冷启动仅恢复位置和元数据，收到播放命令后重新取链 */
   constructor() {
+    const effects = this.options.effects;
+    if (effects.enabled || effects.normalization || effects.pitch || !effects.pitchSync)
+      this.setEffects(effects);
     const saved = restore("progress", { id: "", position: 0, speed: 1 });
     this.current = this.queue.entries.find((e) => e.entryId === saved.id);
     if (this.current) {
@@ -159,6 +188,11 @@ export class PlaybackController {
       folderRevision: this.folderRevision,
       ...this.offline.status(e?.track),
       ...accountStatus(),
+      ...this.options,
+      ...this.lyrics.state(e),
+      sleep: this.sleep,
+      requestedQuality: this.requestedQuality,
+      switching: this.switching,
     };
     host.notify(JSON.stringify(state));
   }
@@ -178,6 +212,7 @@ export class PlaybackController {
     if (
       !this.current ||
       !this.status.playing ||
+      (this.sleep && Date.now() >= this.sleep.deadline) ||
       entries.length < 2 ||
       mode === "one" ||
       this.prepared
@@ -232,6 +267,7 @@ export class PlaybackController {
 
   /** 终止与当前目标冲突的任务，迟到事件不得覆盖新曲 */
   private reset(sameRound = false) {
+    this.switching = false;
     this.library.tick(false);
     this.epoch++;
     this.active.abort();
@@ -245,7 +281,8 @@ export class PlaybackController {
       void this.session?.stop();
       this.session = undefined;
       this.recorded = this.retry = false;
-      this.lyric = "";
+      this.requestedQuality = undefined;
+      this.lyrics.reset();
     }
   }
 
@@ -294,16 +331,7 @@ export class PlaybackController {
   /** 缩略图只进入原生缓存，歌词可以在界面重新订阅后重发 */
   private metadata(e: Entry, local?: string) {
     const signal = this.active.signal;
-    const notify = (text?: string | null) => {
-      if (signal.aborted) return;
-      this.lyric = text ?? "";
-      host.notify(JSON.stringify({ type: "lyric", entryId: e.entryId, text: this.lyric }));
-    };
-    if (e.track.source === "local") notify(local);
-    else
-      void fetchLyrics(e.track, signal)
-        .then(notify)
-        .catch(() => notify());
+    void this.lyrics.load(e, local);
     void fetchCover(e.track, signal)
       .then((data) => {
         if (data && !signal.aborted)
@@ -324,6 +352,7 @@ export class PlaybackController {
     action: "play" | "seek" | "route" | "speed",
     value?: number,
     prepared?: Prepared,
+    change?: { source: MediaSource; quality: MobileQuality },
   ) {
     const e = this.current;
     if (!e) return;
@@ -339,7 +368,11 @@ export class PlaybackController {
         let fresh = false;
         if (!this.loaded) {
           let source =
-            prepared?.source ?? (await this.offline.resolve(e.track, signal, this.retry));
+            change?.source ??
+            prepared?.source ??
+            (this.requestedQuality
+              ? await resolveSource(e.track, signal, false, this.requestedQuality)
+              : await this.offline.resolve(e.track, signal, this.retry));
           if (epoch !== this.epoch) return;
           const load = () =>
             call<Status>(
@@ -357,15 +390,20 @@ export class PlaybackController {
             );
           try {
             state = await load();
+            if (change && epoch === this.epoch) this.requestedQuality = change.quality;
           } catch (error) {
-            if (!source.offline || signal.aborted) throw error;
-            source = await this.offline.resolve(e.track, signal, true);
+            if (signal.aborted || (!change && !source.offline)) throw error;
+            source = this.requestedQuality
+              ? await resolveSource(e.track, signal, false, this.requestedQuality)
+              : await this.offline.resolve(e.track, signal, !change);
             state = await load();
+            if (change && epoch === this.epoch)
+              host.notify(JSON.stringify({ type: "notice", message: "音质切换失败，已恢复播放" }));
           }
           if (epoch !== this.epoch) return;
           this.loaded = fresh = true;
           this.session ??= source.session;
-          this.metadata(e, state.lyric);
+          if (!change || !this.recorded) this.metadata(e, state.lyric);
           if (this.speed !== 1) state = await call<Status>("speed", this.speed, signal);
         }
         if (action === "seek") {
@@ -406,6 +444,83 @@ export class PlaybackController {
             : "音源不可用，请检查网络或账号权限";
         this.pause();
       });
+  }
+
+  /** 音效串行写入原生引擎，确认后再保存配置，不阻塞进度帧 */
+  private setEffects(effects: MobileEffects) {
+    this.pending = this.pending
+      .then(async () => {
+        this.discard();
+        await call("effects", effects);
+        this.options.effects = effects;
+        host.save("playerOptions", JSON.stringify(this.options));
+        this.preload();
+        this.publish();
+      })
+      .catch(() => host.notify(JSON.stringify({ type: "notice", message: "无法应用音效" })));
+  }
+
+  /** 原生延时不依赖页面存活，前台恢复和曲终再核对截止时间 */
+  private setSleep(minutes: number, waitEnd: boolean) {
+    if (!Number.isInteger(minutes) || minutes < 0 || minutes > 1440) return;
+    this.timer?.abort();
+    this.sleep = undefined;
+    if (minutes) {
+      const delay = minutes * 60000;
+      this.sleep = { minutes, deadline: Date.now() + delay, waitEnd };
+      const timer = (this.timer = new AbortController());
+      void call("delay", delay, timer.signal)
+        .then(() => {
+          if (timer.signal.aborted) return;
+          if (waitEnd) {
+            this.discard();
+            this.publish();
+          } else this.stopForSleep();
+        })
+        .catch(() => {});
+    } else this.preload();
+    this.publish();
+  }
+
+  /** 到点取消打断恢复和下一首预载，停在本曲末尾时再次播放从头开始 */
+  private stopForSleep(ended = false) {
+    this.timer?.abort();
+    this.sleep = undefined;
+    this.resume = false;
+    this.discard();
+    if (ended) {
+      this.reset();
+      this.status.position = 0;
+    }
+    this.pause();
+  }
+
+  /** 先取得目标音质再重开当前曲，保留暂停状态、进度与本轮播放计数 */
+  private async switchQuality(quality: MobileQuality) {
+    const current = this.current;
+    if (
+      !current ||
+      !isPlatform(current.track.source) ||
+      this.loading ||
+      this.switching ||
+      this.interrupted
+    )
+      return;
+    const signal = this.active.signal;
+    this.switching = true;
+    this.publish();
+    try {
+      const source = await resolveSource(current.track, signal, false, quality);
+      signal.throwIfAborted();
+      this.discard();
+      this.reset(true);
+      this.schedule("play", undefined, undefined, { source, quality });
+    } catch {
+      if (signal.aborted) return;
+      this.switching = false;
+      this.publish();
+      host.notify(JSON.stringify({ type: "notice", message: "无法获取所选音质，已保留当前播放" }));
+    }
   }
 
   /** 手动暂停、耳机拔出均撤销自动恢复 */
@@ -499,6 +614,27 @@ export class PlaybackController {
   /** 系统、锁屏与页面共用同一命令入口 */
   dispatch(cmd: Command) {
     switch (cmd.type) {
+      case "layout":
+        if (!["classic", "fullCover", "fullLyric", "apple"].includes(cmd.layout)) return;
+        this.options.layout = cmd.layout;
+        host.save("playerOptions", JSON.stringify(this.options));
+        return this.publish();
+      case "effects":
+        return this.setEffects(cmd.effects);
+      case "sleep":
+        return this.setSleep(cmd.minutes, cmd.waitEnd);
+      case "quality":
+        if (cmd.entryId === this.current?.entryId) return void this.switchQuality(cmd.quality);
+        return;
+      case "offset":
+      case "lyricSearch":
+      case "lyricPreview":
+      case "lyricApply":
+      case "lyricRestore":
+      case "lyricCancel":
+        if (this.current && cmd.entryId === this.current.entryId)
+          return void this.lyrics.handle(cmd, this.current, () => this.publish());
+        return;
       case "thumbnail": {
         const { view, index, revision, request } = cmd;
         const controller = new AbortController();
@@ -567,6 +703,7 @@ export class PlaybackController {
       case "configure": {
         const changed = configure(cmd.accounts);
         this.library.invalidate();
+        this.lyrics.cancel();
         this.offline.cancel();
         const source = this.current?.track.source;
         this.discard();
@@ -586,13 +723,13 @@ export class PlaybackController {
         return this.publish();
       }
       case "snapshot":
-        this.publish();
-        if (this.current)
-          host.notify(
-            JSON.stringify({ type: "lyric", entryId: this.current.entryId, text: this.lyric }),
-          );
+        if (this.sleep && !this.sleep.waitEnd && Date.now() >= this.sleep.deadline)
+          this.stopForSleep();
+        else this.publish();
+        if (this.current) this.lyrics.publish(this.current);
         return;
       case "detach":
+        this.lyrics.cancel();
         return this.library.invalidate();
       case "checkpoint":
         return this.checkpoint();
@@ -683,6 +820,12 @@ export class PlaybackController {
   /** 过滤旧代次。网络源只从最后确认的位置重试一次 */
   event(type: string, generation: number, position: number) {
     if (!this.loaded || !this.status.playing || generation !== this.status.generation) return;
+    if (
+      this.sleep &&
+      Date.now() >= this.sleep.deadline &&
+      (!this.sleep.waitEnd || type === "ended")
+    )
+      return this.stopForSleep(type === "ended");
     if (type === "position") {
       this.status.position = position;
       this.session?.position(position);

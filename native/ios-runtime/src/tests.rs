@@ -455,6 +455,86 @@ fn select_first(host: &RuntimeHost, rx: &mpsc::Receiver<Value>, view: &str, quer
     wait_event(rx, |e| e["type"] == "state" && e["loading"] == false)
 }
 
+/// 同一首歌重开音源不能重记播放，歌词预览不能提前写入
+#[test]
+#[ignore = "使用隔离音频输出和本机 HTTP 协议服务"]
+fn pipewire_player_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, rx) = launch(dir.path());
+    let playing = select_first(&host, &rx, "netease", "原曲");
+    assert_eq!(playing["playing"], true, "{playing}");
+    let id = &playing["current"]["entryId"];
+    send(&host, json!({"type":"pause"}));
+    wait_event(&rx, |e| e["playing"] == false);
+    send(&host, json!({"type":"seek","position":300}));
+    wait_event(&rx, |e| e["position"] == 300.0);
+    send(
+        &host,
+        json!({"type":"quality","quality":"lossless","entryId":id}),
+    );
+    let switched = wait_event(&rx, |e| {
+        e["requestedQuality"] == "lossless" && e["loading"] == false
+    });
+    assert_eq!(switched["playing"], false);
+    assert_eq!(switched["position"], 300.0);
+    assert_eq!(switched["current"], playing["current"]);
+    send(
+        &host,
+        json!({"type":"lyricSearch","entryId":id,"source":"netease","query":"候选","request":"search"}),
+    );
+    let results = wait_event(&rx, |e| e["request"] == "search");
+    assert_eq!(results["items"][0]["title"], "候选", "{results}");
+    let choose = |action: &str| {
+        send(
+            &host,
+            json!({"type":action,"entryId":id,"index":0,"request":"choice","search":"search"}),
+        );
+        wait_event(&rx, |e| e["request"] == "choice")
+    };
+    assert!(choose("lyricApply")["error"].is_string());
+    assert_eq!(choose("lyricPreview")["text"], "[00:00.00]在线歌词");
+    assert!(choose("lyricApply")["error"].is_null());
+    send(&host, json!({"type":"offset","entryId":id,"offsetMs":-500}));
+    let offset = wait_event(&rx, |e| e["offsetMs"] == -500);
+    assert_eq!(offset["match"], "NCM · 候选");
+    send(&host, json!({"type":"layout","layout":"apple"}));
+    send(
+        &host,
+        json!({"type":"effects","effects":{"enabled":true,"bands":[4,3,-2,-3,-1,2,4,5,5,5],"preamp":-3,"pitch":2,"pitchSync":true,"normalization":true}}),
+    );
+    wait_event(&rx, |e| e["effects"]["enabled"] == true);
+    send(&host, json!({"type":"sleep","minutes":15,"waitEnd":true}));
+    wait_event(&rx, |e| e["sleep"]["waitEnd"] == true);
+    send(&host, json!({"type":"sleep","minutes":0,"waitEnd":false}));
+    wait_event(&rx, |e| e["type"] == "state" && e["sleep"].is_null());
+    send(&host, json!({"type":"play"}));
+    wait_event(&rx, |e| e["playing"] == true);
+    send(&host, browse("stats", ""));
+    assert_eq!(
+        wait_event(&rx, |e| e["type"] == "page")["stats"]["plays"],
+        1
+    );
+    drop(host);
+    let (host, rx) = launch(dir.path());
+    send(&host, json!({"type":"snapshot"}));
+    let state = wait_event(&rx, |e| e["effects"]["enabled"] == true);
+    assert_eq!(state["layout"], "apple");
+    assert_eq!(state["effects"]["pitch"], 2);
+    assert_eq!(state["offsetMs"], -500);
+    assert_eq!(state["match"], "NCM · 候选");
+    assert_eq!(state["playing"], false);
+    send(&host, json!({"type":"quality","quality":"hq","entryId":id}));
+    let restored = wait_event(&rx, |e| {
+        e["requestedQuality"] == "hq" && e["loading"] == false
+    });
+    assert_eq!(restored["playing"], false);
+    assert_eq!(restored["position"], state["position"]);
+    assert_eq!(
+        wait_event(&rx, |e| e["type"] == "lyric" && e["text"] != "")["text"],
+        "[00:00.00]在线歌词"
+    );
+}
+
 #[test]
 #[ignore = "使用本机网关验证两种账号的登录续期、音质与离线隔离"]
 fn pipewire_accounts_quality_and_offline() {

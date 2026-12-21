@@ -118,6 +118,49 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             let key = type == "seek" ? "position" : "speed"
             guard let n = body[key] as? Double, n.isFinite, n >= 0 else { return }
             args[key] = n
+        case "layout":
+            guard let layout = body["layout"] as? String,
+                  ["classic", "fullCover", "fullLyric", "apple"].contains(layout) else { return }
+            args["layout"] = layout
+        case "effects":
+            guard let effect = body["effects"] as? [String: Any],
+                  let bands = effect["bands"] as? [Double], bands.count == 10,
+                  bands.allSatisfy({ $0.isFinite && abs($0) <= 15 }),
+                  let preamp = effect["preamp"] as? Double, preamp.isFinite, abs(preamp) <= 12,
+                  let pitch = effect["pitch"] as? Int, (-12...12).contains(pitch),
+                  let enabled = effect["enabled"] as? Bool,
+                  let normalization = effect["normalization"] as? Bool,
+                  let pitchSync = effect["pitchSync"] as? Bool else { return }
+            args["effects"] = ["enabled": enabled, "bands": bands, "preamp": preamp,
+                               "pitch": pitch, "pitchSync": pitchSync, "normalization": normalization] as [String: Any]
+        case "sleep":
+            guard let minutes = body["minutes"] as? Int, (0...1440).contains(minutes),
+                  let wait = body["waitEnd"] as? Bool else { return }
+            args = ["minutes": minutes, "waitEnd": wait]
+        case "quality", "offset", "lyricSearch", "lyricPreview", "lyricApply", "lyricRestore", "lyricCancel":
+            guard let id = body["entryId"] as? String, !id.isEmpty, id.count <= 64 else { return }
+            args["entryId"] = id
+            if type == "quality" {
+                guard let quality = body["quality"] as? String, ["sq", "hq", "lossless", "hi-res"].contains(quality) else { return }
+                args["quality"] = quality
+            } else if type == "offset" {
+                guard let ms = body["offsetMs"] as? Int, (-60000...60000).contains(ms) else { return }
+                args["offsetMs"] = ms
+            } else if type != "lyricRestore" && type != "lyricCancel" {
+                guard let request = body["request"] as? String, request.hasPrefix(session + ":"), request.count < 80 else { return }
+                args["request"] = request
+                if type == "lyricSearch" {
+                    guard let source = body["source"] as? String, ["netease", "qqmusic", "kugou"].contains(source),
+                          let query = body["query"] as? String, !query.isEmpty, query.count <= 120 else { return }
+                    args["source"] = source
+                    args["query"] = query
+                } else {
+                    guard let search = body["search"] as? String, search.hasPrefix(session + ":"), search.count < 80,
+                          let index = body["index"] as? Int, index >= 0 else { return }
+                    args["search"] = search
+                    args["index"] = index
+                }
+            }
         case "mode":
             guard let mode = body["mode"] as? String, ["list", "one", "shuffle"].contains(mode) else { return }
             args["mode"] = mode

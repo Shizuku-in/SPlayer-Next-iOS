@@ -53,8 +53,13 @@ export const host = {
   },
 };
 
+const lyric =
+  "[00:00.00]远方的风\n[00:04.00]山间微光\n[00:08.00]夜空的回声\n[00:12.00]从窗边轻轻落下\n[00:16.00]再听一遍\n[00:20.00]等天亮的时候\n[00:26.00]我们再出发";
+
 /** 用静音时钟代替原生音频设备，队列和进度仍走正式控制器 */
 export async function call(method: string, value: number | { path: string; position: number }) {
+  if (method === "delay")
+    return new Promise((resolve) => window.setTimeout(() => resolve(null), Number(value)));
   if (method === "lookup") return [];
   if (["download", "deleteDownload", "clearCache"].includes(method)) return;
   if (method === "scan") return [...tracks];
@@ -71,8 +76,7 @@ export async function call(method: string, value: number | { path: string; posit
   if (method === "speed") audio.speed = Number(value);
   return {
     ...audio,
-    lyric:
-      "[00:00.00]远方的风\n[00:04.00]山间微光\n[00:08.00]夜空的回声\n[00:12.00]从窗边轻轻落下\n[00:16.00]再听一遍\n[00:20.00]等天亮的时候\n[00:26.00]我们再出发",
+    lyric,
   };
 }
 
@@ -186,7 +190,8 @@ export const resolveSource = async (t: Track) => ({
   url: t.source === "local" ? undefined : "preview",
 });
 export const fetchCover = async () => undefined;
-export const fetchLyrics = async () => "[00:00.00]远方的风\n[00:04.00]山间微光";
+/** 在线与本地预览沿用同一时间轴，方便对照不同布局 */
+export const fetchLyrics = async () => lyric;
 export const configure = () => accountStatus();
 export const mediaKey = (t: Track) => (t.source === "local" ? undefined : t.source + ":" + t.id);
 export const folderId = () => undefined;

@@ -52,7 +52,9 @@ export function restore<T>(
     | "playlists"
     | "history"
     | "ranking"
-    | "listening",
+    | "listening"
+    | "playerOptions"
+    | "lyricPreferences",
   fallback: T,
 ): T {
   const row = JSON.parse(host.sql("SELECT value FROM ios_state WHERE key='" + key + "'"))[0];

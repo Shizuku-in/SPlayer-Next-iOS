@@ -305,6 +305,23 @@
     }
   },
   "mobile": {
+    "playback": {
+      "title": "Playback settings",
+      "quality": "Streaming quality",
+      "qualityNames": {
+        "sq": "Standard",
+        "hq": "High",
+        "lossless": "Lossless",
+        "hi-res": "Hi-Res"
+      },
+      "qualityHint": "Applies to this song. Actual quality depends on the source and account.",
+      "waiting": "Waiting for this song to finish",
+      "defaultQuality": "Network default",
+      "switching": "Switching…",
+      "lyrics": "Lyrics and timing",
+      "earlier": "Earlier",
+      "later": "Later"
+    },
     "mine": {
       "deleteCloud": "Delete from NCM cloud",
       "filter": "Search cloud songs, artists or albums",

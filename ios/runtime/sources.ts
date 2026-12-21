@@ -196,6 +196,7 @@ export async function resolveSource(
   track: Track,
   signal: AbortSignal,
   download = false,
+  quality?: MobileQuality,
 ): Promise<MediaSource> {
   if (track.source === "local") return { path: track.path, folder: folderId(track) };
   if (track.source === "streaming") {
@@ -211,7 +212,7 @@ export async function resolveSource(
     );
     return { url, streaming: true, session, refreshAt: Date.now() + 60000 };
   }
-  const level = accountStatus().quality;
+  const level = quality ?? accountStatus().quality;
   if (plugin && !download && isPlatform(track.source)) {
     const source = { netease: "wy", qqmusic: "tx", kugou: "kg" }[track.source];
     try {

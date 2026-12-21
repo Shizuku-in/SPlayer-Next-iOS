@@ -12,7 +12,15 @@ const reduced = usePreferredReducedMotion();
 const short = useMediaQuery("(max-height: 560px)");
 const still = ref<HTMLElement>();
 const spring = { mass: 0.9, damping: 15, stiffness: 90 };
-const clock = usePlaybackTime((ms) => renderer.value?.setCurrentTime(ms));
+const offset = computed(() => m.state?.offsetMs ?? 0);
+const clock = usePlaybackTime((ms) => renderer.value?.setCurrentTime(ms + offset.value));
+/** 行时间已含显示偏移，点击时逆向换算到音频时间 */
+function jump(ms: number) {
+  send({
+    type: "seek",
+    position: Math.max(0, Math.min(m.state?.duration || Infinity, ms - offset.value)),
+  });
+}
 
 /** 播放页退出和后台冻结渲染，恢复时直接对齐音频时间 */
 function sync() {
@@ -21,17 +29,19 @@ function sync() {
     renderer.value?.freeze();
     return;
   }
-  renderer.value.setCurrentTime(getCurrentTime());
+  renderer.value.setCurrentTime(getCurrentTime() + offset.value);
   renderer.value.resume();
   if (m.state?.playing) clock.start();
   else clock.stop();
 }
 
-watch([renderer, visibility, () => m.player, () => m.state?.playing], sync, { flush: "post" });
+watch([renderer, offset, visibility, () => m.player, () => m.state?.playing], sync, {
+  flush: "post",
+});
 watch(
   () => m.position,
   () => {
-    if (!m.state?.playing) renderer.value?.setCurrentTime(getCurrentTime());
+    if (!m.state?.playing) renderer.value?.setCurrentTime(getCurrentTime() + offset.value);
   },
 );
 
@@ -51,7 +61,7 @@ watchPostEffect(() => {
         v-for="(line, i) in m.parsed.lines"
         :key="i"
         :aria-current="i === m.lyricIndex"
-        @click="send({ type: 'seek', position: line.startTime })"
+        @click="jump(line.startTime)"
       >
         {{ line.words.map((word) => word.word).join("") }}
         <span v-if="line.translatedLyric">{{ line.translatedLyric }}</span>
@@ -63,11 +73,11 @@ watchPostEffect(() => {
       ref="renderer"
       class="lines"
       :lyric-lines="m.parsed.lines"
-      :initial-time="getCurrentTime()"
+      :initial-time="getCurrentTime() + offset"
       :playing="m.state?.playing"
       :spring-config="spring"
       show-ruby
-      @seek="send({ type: 'seek', position: $event })"
+      @seek="jump"
       @ready="sync"
     />
   </div>

@@ -31,6 +31,17 @@ pub(crate) struct Services {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Effects {
+    enabled: bool,
+    bands: [f32; 10],
+    preamp: f32,
+    normalization: bool,
+    pitch: i8,
+    pitch_sync: bool,
+}
+
+#[derive(Deserialize)]
 struct Request {
     url: Url,
     method: String,
@@ -422,6 +433,22 @@ impl Services {
                     .await?
             }
             "rebuild" => self.player.reinit_output().await?,
+            "effects" => {
+                let effects: Effects = serde_json::from_str(input)?;
+                ensure!(
+                    effects.bands.iter().all(|v| v.abs() <= 15.0)
+                        && effects.preamp.abs() <= 12.0
+                        && (-12..=12).contains(&effects.pitch),
+                    "音效参数越界"
+                );
+                self.player.set_equalizer_bands(&effects.bands);
+                self.player.set_preamp_gain(effects.preamp);
+                self.player.set_equalizer_enabled(effects.enabled);
+                self.player.set_normalization_enabled(effects.normalization);
+                self.player.set_pitch_sync(effects.pitch_sync);
+                self.player.set_pitch(effects.pitch);
+                return Ok(Value::Null);
+            }
             "speed" => self.player.set_speed(serde_json::from_str(input)?),
             _ => anyhow::bail!("未注册的宿主方法"),
         }

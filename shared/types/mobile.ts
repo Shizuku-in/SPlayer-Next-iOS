@@ -1,6 +1,28 @@
 import type { Platform } from "./platform";
 import type { Track } from "./player";
 
+export type MobileLayoutMode = "classic" | "fullCover" | "fullLyric" | "apple";
+export interface MobileEffects {
+  enabled: boolean;
+  bands: number[];
+  preamp: number;
+  normalization: boolean;
+  pitch: number;
+  pitchSync: boolean;
+}
+export interface MobileSleep {
+  minutes: number;
+  deadline: number;
+  waitEnd: boolean;
+}
+export type LyricChoice = {
+  type: "lyricChoice";
+  entryId: string;
+  request: string;
+  items?: MobileTrack[];
+  text?: string;
+  error?: string;
+};
 export type MobileMode = "list" | "one" | "shuffle";
 export type MobileQuality = "sq" | "hq" | "lossless" | "hi-res";
 export type DiscoveryKind = "artist" | "album" | "playlist";
@@ -74,6 +96,13 @@ export interface MobileState {
   signedIn: Record<Platform, boolean>;
   cellular: boolean;
   quality: MobileQuality;
+  requestedQuality?: MobileQuality;
+  switching?: boolean;
+  layout: MobileLayoutMode;
+  effects: MobileEffects;
+  offsetMs: number;
+  match?: string;
+  sleep?: MobileSleep;
   folders?: { id: string; name: string }[];
   folder: string;
   folderRevision: number;
@@ -124,6 +153,7 @@ export interface LibraryOptions {
 }
 
 export type MobileEvent =
+  | LyricChoice
   | { type: "managed"; request: string; error?: string; options?: LibraryOptions }
   | MobileState
   | MobilePage
@@ -134,6 +164,20 @@ export type MobileEvent =
   | { type: "error"; message: string; request?: string };
 
 export type MobileCommand =
+  | { type: "layout"; layout: MobileLayoutMode }
+  | { type: "effects"; effects: MobileEffects }
+  | { type: "sleep"; minutes: number; waitEnd: boolean }
+  | { type: "quality"; entryId: string; quality: MobileQuality }
+  | { type: "offset"; entryId: string; offsetMs: number }
+  | { type: "lyricSearch"; entryId: string; request: string; query: string; source: Platform }
+  | {
+      type: "lyricPreview" | "lyricApply";
+      entryId: string;
+      request: string;
+      index: number;
+      search: string;
+    }
+  | { type: "lyricRestore" | "lyricCancel"; entryId: string }
   | {
       type:
         | "snapshot"
