@@ -192,6 +192,11 @@ final class Player: ObservableObject {
             return
         case "state":
             updateLockScreen(event)
+        case "thumbnail":
+            if let request = event["request"] as? String {
+                artwork.receive(request, event["data"] as? String)
+            }
+            return
         case "position":
             let position = event["position"] as? Double ?? 0
             if playing && abs(position - lastPosition) > 15000 {

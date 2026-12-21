@@ -12,6 +12,7 @@ anyhow = { workspace = true }
 audio-engine = { path = "../audio-engine", default-features = false }
 base64 = "0.22"
 getrandom = "0.4"
+lofty = "0.24"
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 rquickjs = "0.15"
 rusqlite = { version = "0.44", features = ["bundled"] }

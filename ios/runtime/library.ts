@@ -118,6 +118,10 @@ export class Library {
             ? queue.slice(offset, offset + 80).map((e) => summary(e.track, e.entryId))
             : this.result.slice(offset, offset + 80).map((t) => summary(t)),
       };
+      for (const [i, song] of page.tracks.entries()) {
+        const scheme = song.source === "streaming" ? "streaming-cover" : "cache";
+        song.thumbnail = scheme + "://list/" + view + "/" + revision + "/" + (offset + i);
+      }
       host.notify(JSON.stringify(page));
     } catch {
       if (!controller.signal.aborted)

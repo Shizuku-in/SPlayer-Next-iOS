@@ -10,6 +10,7 @@ use anyhow::{ensure, Context, Result};
 use audio_engine::playback::{Playback, PlayerState};
 use audio_engine::scanner::{scan_directories, ScanEvent};
 use base64::{engine::general_purpose::STANDARD, Engine};
+use lofty::file::TaggedFileExt;
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -170,6 +171,19 @@ impl Services {
                 bytes.extend_from_slice(&chunk);
             }
             bytes
+        } else if let Some(name) = data["path"].as_str() {
+            let path = self.local(name)?;
+            tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
+                let file = lofty::read_from_path(path)?;
+                let cover = file
+                    .tags()
+                    .iter()
+                    .find_map(|tag| tag.pictures().first())
+                    .context("无封面")?;
+                ensure!(cover.data().len() <= 8 * 1024 * 1024, "封面过大");
+                Ok(cover.data().to_vec())
+            })
+            .await??
         } else {
             self.player.cover_raw().context("无封面")?
         };

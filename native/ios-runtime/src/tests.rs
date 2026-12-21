@@ -94,6 +94,35 @@ fn remote_library_and_cancellation() {
 #[path = "../../audio-engine/src/tests/fixtures.rs"]
 mod fixtures;
 
+#[test]
+#[ignore = "由 pnpm test:ios 构建业务包"]
+fn thumbnail_requires_current_library_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cover.wav");
+    std::fs::rename(fixtures::tone_file(48000, "cover"), &path).unwrap();
+    audio_engine::metadata::write_tags(&audio_engine::metadata::TagWriteRequest {
+        path: path.to_str().unwrap().into(),
+        cover: Some(include_bytes!("../../../src/assets/images/song.jpg").to_vec()),
+        ..Default::default()
+    })
+    .unwrap();
+    let (host, rx) = launch(dir.path());
+    send(&host, browse("local", ""));
+    let page = receive(&rx);
+    assert_eq!(page["tracks"][0]["thumbnail"], "cache://list/local/1/0");
+    let request = json!({"type":"thumbnail","request":"cover","revision":page["revision"],"view":"local","index":0});
+    send(&host, request.clone());
+    let data = receive(&rx);
+    assert!(STANDARD
+        .decode(data["data"].as_str().unwrap())
+        .unwrap()
+        .starts_with(&[0xff, 0xd8]));
+    send(&host, browse("favorites", ""));
+    receive(&rx);
+    send(&host, request);
+    assert_eq!(receive(&rx)["data"], Value::Null);
+}
+
 fn wait_event(rx: &mpsc::Receiver<Value>, matches: impl Fn(&Value) -> bool) -> Value {
     let deadline = Instant::now() + Duration::from_secs(6);
     let mut last = Value::Null;

@@ -22,6 +22,7 @@ SPlayer-Next is a desktop music player built with Electron, Vue 3, TypeScript, a
 
 ## Project boundaries
 
+- All iOS UI work must follow the [iOS visual design rules](docs/ios-design.md). Match the original SPlayer desktop visuals and reuse its components, assets and theme. Only adapt layout, interactions and platform-specific designs for mobile. Compare affected views with the desktop originals before committing.
 - `electron/main/` owns services, data storage, and IPC. `electron/preload/` exposes `window.api`. `src/` is the Vue renderer.
 - `windows/` contains the standalone desktop lyric, Dynamic Island, and taskbar lyric windows. `native/` contains the Rust modules. `shared/` contains cross-process types and defaults.
 - Use `@/` for `src/`, `@main/` for `electron/main/`, `@shared/` for `shared/`, and `@windows/` for `windows/`. Keep shared types in `shared/types` aligned with IPC payloads and return values.

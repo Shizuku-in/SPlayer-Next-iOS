@@ -1745,6 +1745,7 @@ dependencies = [
  "audio-engine",
  "base64",
  "getrandom 0.4.2",
+ "lofty",
  "reqwest",
  "rquickjs",
  "rusqlite",

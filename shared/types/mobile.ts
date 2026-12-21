@@ -9,6 +9,7 @@ export interface MobileTrack extends Pick<Track, "id" | "title" | "duration" | "
   artist: string;
   album: string;
   entryId?: string;
+  thumbnail?: string;
 }
 
 export interface MobileState {

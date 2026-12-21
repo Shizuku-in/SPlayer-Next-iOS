@@ -1,5 +1,5 @@
 import type { Track } from "@shared/types/player";
-import type { MobileCommand, MobileMode, MobileState } from "@shared/types/mobile";
+import type { Collection, MobileCommand, MobileMode, MobileState } from "@shared/types/mobile";
 import { call, host } from "./host";
 import { Library, restore, summary, type Entry } from "./library";
 import {
@@ -29,6 +29,8 @@ interface StoredQueue {
 }
 type Command =
   | MobileCommand
+  | { type: "thumbnail"; view: Collection; index: number; revision: number; request: string }
+  | { type: "cancelThumbnail"; request: string }
   | { type: "interrupt" | "checkpoint" | "route" | "detach" }
   | { type: "resume"; allowed: boolean }
   | { type: "configure"; accounts: Accounts };
@@ -52,6 +54,7 @@ function entry(track: Track, originId: string): Entry {
 /** 核心持有唯一队列，网络和音频操作提交前均核对代次 */
 export class PlaybackController {
   private library = new Library();
+  private thumbnails = new Map<string, AbortController>();
   private queue = restore<StoredQueue>("queue", {
     entries: [],
     order: [],
@@ -432,6 +435,31 @@ export class PlaybackController {
   /** 系统、锁屏与页面共用同一命令入口 */
   dispatch(cmd: Command) {
     switch (cmd.type) {
+      case "thumbnail": {
+        const { view, index, revision, request } = cmd;
+        const track =
+          view === "queue"
+            ? revision === this.queue.revision
+              ? this.queue.entries[index]?.track
+              : undefined
+            : this.library.selection(view, revision)[index];
+        const controller = new AbortController();
+        this.thumbnails.set(request, controller);
+        const result = track
+          ? fetchCover(track, controller.signal, true)
+          : Promise.resolve(undefined);
+        void result
+          .catch(() => undefined)
+          .then((data) => {
+            if (this.thumbnails.delete(request))
+              host.notify(JSON.stringify({ type: "thumbnail", request, data }));
+          });
+        return;
+      }
+      case "cancelThumbnail":
+        this.thumbnails.get(cmd.request)?.abort();
+        this.thumbnails.delete(cmd.request);
+        return;
       case "configure": {
         const { streamingChanged, ncmChanged } = configure(cmd.accounts);
         const source = this.current?.track.source;

@@ -6,6 +6,16 @@
 - 在现有仓库原位扩展，保留桌面构建和目录结构，方便持续同步上游 `dev`
 - 首版使用单个 App Target，提供可重签的侧载包。自签、AltStore、SideStore 和 TrollStore 的兼容性分别验证
 
+## iOS 界面规范（必须遵循）
+
+**iOS 必须沿用 SPlayer 桌面端原版视觉设计。仅允许为移动端调整排版、触控交互和平台特有设计。** 以仓库当前桌面端的默认主题、舒适歌曲列表和经典播放器为准。新增样式时与对应的桌面样式对齐。
+
+- **视觉还原**必须复用标志、字标、字体、主题色板、封面取色、默认图片和图标。字号层级、圆角、边框、阴影、按钮、选中与播放状态、歌词高亮和动效与原版一致。优先共享组件和样式，依赖桌面环境的组件只替换平台逻辑
+- **移动适配**允许将侧栏改为底部导航、播放栏收成 MiniPlayer、封面和歌词分屏切换。安全区、横竖屏、手势、触控热区、系统路由选择器和锁屏控件按 iOS 适配。平台特有页面沿用同类桌面组件的风格
+- **提交前**对照桌面原版检查资料库、歌曲行、播放栏、全屏播放器及歌词中受影响的部分。覆盖浅色、深色、小屏、缺省封面和播放状态，说明必要的平台差异。桌面端样式更新时同步检查 iOS
+
+桌面对照入口为 `src/utils/palette.ts`、`src/components/ui/{SLogo,SButton}.vue`、`src/components/list/SongList.vue`、`src/components/player/PlayerBar.vue` 和 `src/components/player/FullPlayer/layouts/standard/`。
+
 ## Phase 1 真机测试
 
 从 GitHub Actions 的 iOS 工作流下载 `SPlayer-unsigned.ipa`，重签后安装到 iOS 16 或更高版本。沿用验证版的应用标识。覆盖安装时保持签名团队和重签后的标识一致。
@@ -20,7 +30,7 @@
 在仓库根目录安装依赖后执行。
 
 - **0A** 运行 `cargo check --locked -p audio-engine --no-default-features`。独立调用方使用 `audio_engine::playback::Playback`，桌面仍默认开启 `napi-binding`
-- **0B** 从 GitHub Actions 的 iOS 工作流下载 `SPlayer-unsigned.ipa`，重签后安装。用「文件」将至少两首歌拷入「我的 iPhone」下的「SPlayer Probe」，扫描并播放，再验证锁屏连播、打断和路由切换
+- **0B** 用「文件」将至少两首歌拷入「我的 iPhone」下的「SPlayer」（验证版为「SPlayer Probe」），扫描并播放，再验证锁屏连播、打断和路由切换
 - **0C** 在 Linux 上运行 `pnpm test:ios`，用真实业务包验证旧库迁移、NCM 搜索、流媒体列表和查询取消。HTTP 使用本地测试响应，不需要账号。随后运行 `bash scripts/test-pipewire.sh --ios` 验证本地连播、打断恢复、队列持久化及在线协议取链和解码。线上服务和真机表现需单独验证
 
 ## 进程与职责
@@ -131,7 +141,7 @@ iOS 启动入口跳过桌面 `initPlayer()` 中的 IndexedDB 队列恢复、索�
 iOS 复用 `shared/types/` 中的接口类型，在 `ios/bridge/` 独立实现 `window.api` 和订阅清理。桌面 preload 初始化依赖 `process`、`os` 和 `@electron-toolkit/preload`。iOS 在 Vue 启动前安装 Bridge，替换 `src/bootstrap.ts` 的窗口就绪握手，隔离设备枚举、快捷键和 `window.electron` 等桌面调用。
 
 - Swift 校验 WebView 实例、[主框架和来源](https://developer.apple.com/documentation/webkit/wkframeinfo)，按白名单分发命令并校验参数。登录页和隐藏网页使用独立配置，不注入业务 Bridge
-- 请求绑定页面会话和请求 ID。页面销毁时释放订阅、取消页面查询，已提交的播放操作继续执行。封面通过 `WKURLSchemeHandler` 处理 `cache://` 和 `streaming-cover://`，首版只允许读取当前曲目对应的内存缩略图，鉴权留在核心
+- 请求绑定页面会话和请求 ID。页面销毁时释放订阅、取消页面查询，已提交的播放操作继续执行。封面通过 `WKURLSchemeHandler` 处理 `cache://` 和 `streaming-cover://`，只允许读取当前曲目或已发布的列表项，鉴权留在核心
 - `window.api.system.platform` 扩展为支持 `ios`。首版提供 `MobileLayout.vue`、底部导航、MiniPlayer、安全区和竖屏播放页，保留 AMLL 逐字歌词。核心触控区域至少为 `44 × 44 pt`
 - 小封面使用 300 px 缩略图，默认关闭复杂背景和大面积模糊。界面隐藏时停止动画、FFT 计算与高频 UI 推送，核心继续消费播放进度和状态事件
 

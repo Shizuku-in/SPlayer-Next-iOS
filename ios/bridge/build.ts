@@ -2,6 +2,10 @@ import { copyFile } from "node:fs/promises";
 import path from "node:path";
 import { build } from "vite";
 import vue from "@vitejs/plugin-vue";
+import UnoCSS from "unocss/vite";
+import AutoImport from "unplugin-auto-import/vite";
+import Components from "unplugin-vue-components/vite";
+import IconsResolver from "unplugin-icons/resolver";
 import Icons from "unplugin-icons/vite";
 import { FileSystemIconLoader } from "unplugin-icons/loaders";
 
@@ -13,6 +17,13 @@ await build({
   publicDir: false,
   plugins: [
     vue(),
+    UnoCSS(),
+    AutoImport({ imports: ["vue"], dts: false }),
+    Components({
+      dirs: ["src/components/ui"],
+      dts: false,
+      resolvers: [IconsResolver({ prefix: "icon", customCollections: ["sp"] })],
+    }),
     Icons({
       compiler: "vue3",
       scale: 1,

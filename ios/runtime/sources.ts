@@ -183,7 +183,9 @@ export async function fetchLyrics(track: Track, signal: AbortSignal) {
 }
 
 /** 从受信任的来源生成缩略图，服务端令牌不离开核心 */
-export async function fetchCover(track: Track, signal: AbortSignal) {
+export async function fetchCover(track: Track, signal: AbortSignal, list = false) {
+  if (list && track.source === "local")
+    return call<string>("artwork", { path: track.path }, signal);
   let url = track.cover;
   if (track.source === "streaming") {
     const { adapter, config } = await streaming(signal, track);
@@ -193,7 +195,7 @@ export async function fetchCover(track: Track, signal: AbortSignal) {
     if (!id || params.get("serverId") !== config.id) return;
     url = await adapter.getCoverUrl(config, id, 300, params.get("tag") ?? undefined);
   } else if (track.source === "netease") {
-    if (!url) {
+    if (!url && !list) {
       const body = await ncm(detail, { ids: track.id }, signal);
       url = (body.songs as Song[])?.[0]?.al?.picUrl;
     }

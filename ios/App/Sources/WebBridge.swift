@@ -1,14 +1,47 @@
 import SwiftUI
 import WebKit
 
-/// 只提供当前曲目的内存封面，不接受磁盘路径和远程地址
+/// 只接受当前曲目的内存封面或已发布列表的版本和行号
 @MainActor
 final class Artwork: NSObject, WKURLSchemeHandler {
     var url: URL?
     var data: Data?
+    private var waiting: [(WKURLSchemeTask, [String: Any])] = []
+    private var running: [String: WKURLSchemeTask] = [:]
 
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
-        guard let url, let data, task.request.url == url else {
+        guard let target = task.request.url else {
+            task.didFailWithError(URLError(.badURL))
+            return
+        }
+        if target == url {
+            finish(task, data)
+            return
+        }
+        let parts = target.pathComponents
+        guard target.host == "list", parts.count == 4,
+              let revision = Int(parts[2]), let index = Int(parts[3]), index >= 0,
+              waiting.count < 80 else {
+            task.didFailWithError(URLError(.fileDoesNotExist))
+            return
+        }
+        waiting.append((task, ["view": parts[1], "revision": revision, "index": index]))
+        startNext()
+    }
+
+    /// 限制封面解码并发，避免滚动时挤占播放任务
+    private func startNext() {
+        while running.count < 3 && !waiting.isEmpty {
+            var (task, args) = waiting.removeFirst()
+            let request = UUID().uuidString
+            running[request] = task
+            args["request"] = request
+            Player.shared.send("thumbnail", args)
+        }
+    }
+
+    private func finish(_ task: WKURLSchemeTask, _ data: Data?) {
+        guard let url = task.request.url, let data else {
             task.didFailWithError(URLError(.fileDoesNotExist))
             return
         }
@@ -17,8 +50,21 @@ final class Artwork: NSObject, WKURLSchemeHandler {
         task.didFinish()
     }
 
-    /// 同步交付内存数据，无在途下载
-    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
+    /// 已取消的 scheme task 不得再收到 WebKit 回调
+    func receive(_ request: String, _ base64: String?) {
+        guard let task = running.removeValue(forKey: request) else { return }
+        finish(task, base64.flatMap { Data(base64Encoded: $0) })
+        startNext()
+    }
+
+    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {
+        waiting.removeAll { $0.0 === task }
+        if let request = running.first(where: { $0.value === task })?.key {
+            running.removeValue(forKey: request)
+            Player.shared.send("cancelThumbnail", ["request": request])
+            startNext()
+        }
+    }
 }
 
 @MainActor

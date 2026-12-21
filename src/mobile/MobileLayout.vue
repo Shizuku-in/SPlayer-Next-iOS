@@ -14,16 +14,16 @@ import Queue from "~icons/lucide/list-music";
 import Down from "~icons/lucide/chevron-down";
 import Up from "~icons/lucide/chevron-up";
 import Close from "~icons/lucide/x";
-import Play from "~icons/sp/am-play";
-import Pause from "~icons/sp/am-pause";
-import Prev from "~icons/sp/am-rewind";
-import Next from "~icons/sp/am-forward";
-import Repeat from "~icons/sp/am-repeat-active";
-import One from "~icons/sp/am-repeat-one";
-import Shuffle from "~icons/sp/am-shuffle-active";
+import Play from "~icons/lucide/play";
+import Pause from "~icons/lucide/pause";
+import Prev from "~icons/lucide/skip-back";
+import Next from "~icons/lucide/skip-forward";
+import Repeat from "~icons/lucide/repeat";
+import One from "~icons/lucide/repeat-1";
+import Shuffle from "~icons/lucide/shuffle";
 import TextIcon from "~icons/sp/am-lyrics";
 import Lyrics from "./Lyrics.vue";
-import SLogo from "@/components/ui/SLogo.vue";
+import { songRowClass } from "@/components/list/songRow";
 import defaultCover from "@/assets/images/song.jpg";
 import {
   DEFAULT_PRIMARY,
@@ -31,10 +31,15 @@ import {
   applyThemeToDOM,
   extractColorFromImageElement,
 } from "@/utils/palette";
-import PlayerQueue from "~icons/sp/am-playlist";
-import Sound from "~icons/lucide/audio-lines";
+
 import { useMobile, send, time } from "./store";
 import type { Collection } from "@shared/types/mobile";
+
+/** 对无内嵌图片或过期的列表条目复用桌面缺省封面 */
+function fallback(event: Event) {
+  const image = event.target as HTMLImageElement;
+  if (image.src !== defaultCover) image.src = defaultCover;
+}
 
 const m = useMobile();
 const dark = window.matchMedia("(prefers-color-scheme: dark)");
@@ -219,10 +224,17 @@ function collect(value: string) {
       <div class="summary">
         <b>{{ m.view === "playlist" ? m.query : labels[m.view] }}</b>
         <span>{{ m.total }} 首</span>
-        <button v-if="m.total" aria-label="播放全部" @click="m.edit('select', 0)">
-          <Play class="solid" />
+        <SButton
+          v-if="m.total"
+          type="primary"
+          variant="secondary"
+          round
+          aria-label="播放全部"
+          @click="m.edit('select', 0)"
+        >
+          <template #icon><IconLucidePlay /></template>
           播放全部
-        </button>
+        </SButton>
       </div>
       <div v-if="!m.tracks.length" class="empty">
         <SLogo class="placeholder" :size="92" />
@@ -241,19 +253,27 @@ function collect(value: string) {
       <article
         v-for="(song, i) in m.tracks"
         :key="song.entryId ?? song.id"
-        :class="{ selected: m.view === 'queue' ? state.index === i : track?.id === song.id }"
+        :class="songRowClass(false, m.view === 'queue' ? state.index === i : track?.id === song.id)"
       >
         <button class="row" @click="m.edit('select', i)">
           <span class="num">
-            <Sound
+            <IconLucideMusic
               v-if="
                 (m.view === 'queue' ? state.index === i : track?.id === song.id) && state.playing
               "
             />
-            <template v-else>{{ String(i + 1).padStart(2, "0") }}</template>
+            <template v-else>{{ i + 1 }}</template>
           </span>
+          <img
+            class="size-12 rounded-lg shrink-0 object-cover"
+            :src="song.thumbnail || defaultCover"
+            loading="lazy"
+            decoding="async"
+            alt=""
+            @error="fallback"
+          />
           <span class="label">
-            <b>{{ song.title }}</b>
+            <b :class="{ 'text-primary': track?.id === song.id }">{{ song.title }}</b>
             <small>
               {{ song.artist || (song.source === "local" ? "本地音乐" : "未知歌手")
               }}{{ song.album ? " · " + song.album : "" }}
@@ -291,9 +311,9 @@ function collect(value: string) {
           </span>
         </button>
         <button :aria-label="state.playing ? '暂停' : '播放'" @click="m.toggle">
-          <component :is="state.playing ? Pause : Play" class="solid" />
+          <component :is="state.playing ? Pause : Play" />
         </button>
-        <button aria-label="下一首" @click="send({ type: 'next' })"><Next class="solid" /></button>
+        <button aria-label="下一首" @click="send({ type: 'next' })"><Next /></button>
         <div class="progress" :style="{ width: progress }"></div>
       </div>
       <nav>
@@ -331,7 +351,8 @@ function collect(value: string) {
           :class="{ active: state.favorite }"
           @click="send({ type: 'favorite' })"
         >
-          <Heart :class="{ solid: state.favorite }" />
+          <IconMaterialSymbolsFavoriteRounded v-if="state.favorite" />
+          <IconMaterialSymbolsFavoriteOutlineRounded v-else />
         </button>
       </div>
       <div class="timeline">
@@ -373,13 +394,20 @@ function collect(value: string) {
           <component :is="state.mode === 'list' ? Repeat : state.mode === 'one' ? One : Shuffle" />
         </button>
         <button aria-label="上一首" @click="send({ type: 'previous' })">
-          <Prev class="solid" />
+          <Prev />
         </button>
-        <button class="primary" :aria-label="state.playing ? '暂停' : '播放'" @click="m.toggle">
-          <component :is="state.playing ? Pause : Play" class="solid" />
-        </button>
-        <button aria-label="下一首" @click="send({ type: 'next' })"><Next class="solid" /></button>
-        <button aria-label="播放队列" @click="open('queue')"><PlayerQueue /></button>
+        <SButton
+          type="cover"
+          variant="secondary"
+          :size="60"
+          circle
+          :aria-label="state.playing ? '暂停' : '播放'"
+          @click="m.toggle"
+        >
+          <template #icon><component :is="state.playing ? Pause : Play" /></template>
+        </SButton>
+        <button aria-label="下一首" @click="send({ type: 'next' })"><Next /></button>
+        <button aria-label="播放队列" @click="open('queue')"><IconLucideListMusic /></button>
       </div>
       <div class="options">
         <button :class="{ active: lyrics }" @click="lyrics = !lyrics">

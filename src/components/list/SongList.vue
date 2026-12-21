@@ -18,6 +18,7 @@ import { isLosslessQuality, getQualityLabel } from "@/utils/quality";
 import { navigateToAlbum, navigateToArtist } from "@/utils/navigate";
 import type { SVirtualListExposed } from "@/components/ui/SVirtualList.vue";
 import * as player from "@/core/player";
+import { songRowClass } from "./songRow";
 
 const props = withDefaults(
   defineProps<{
@@ -397,29 +398,7 @@ const trackRowClass = (item: Track): string[] => {
   const selected = batch.active.value && batch.selectedIds.value.has(item.id);
   const playing = playingId.value === item.id;
 
-  if (isCompactList.value) {
-    return [
-      "group flex items-center gap-3 pl-3 pr-4 h-14 rounded-lg cursor-pointer transition-colors duration-150",
-      batch.active.value
-        ? selected
-          ? "bg-primary/10"
-          : "hover:bg-on-surface/5"
-        : playing
-          ? "bg-primary/14"
-          : "hover:bg-on-surface/6 active:bg-on-surface/10",
-    ];
-  }
-
-  return [
-    "group flex items-center gap-3 pl-3 pr-6 h-19 rounded-xl cursor-pointer border-2 border-solid transition-[background-color,border-color] duration-200",
-    batch.active.value
-      ? selected
-        ? "bg-primary/10 border-primary/30"
-        : "bg-surface-panel border-primary/12 hover:border-primary/20 hover:bg-on-surface/5"
-      : playing
-        ? "bg-primary/16 border-primary/40"
-        : "bg-surface-panel border-primary/12 hover:border-primary/30 hover:bg-on-surface/8 active:bg-on-surface/12",
-  ];
+  return songRowClass(isCompactList.value, playing, batch.active.value, selected);
 };
 
 /** 添加到歌单相关 */

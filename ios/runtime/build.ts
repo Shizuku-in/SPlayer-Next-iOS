@@ -74,6 +74,7 @@ await build({
   build: {
     target: "es2022",
     outDir: "ios/dist",
+    emptyOutDir: false,
     lib: {
       name: "SPlayerCore",
       entry: "ios/runtime/index.ts",
