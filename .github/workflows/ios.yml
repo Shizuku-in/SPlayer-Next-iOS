@@ -79,21 +79,34 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ env.IOS_MODE == 'test' && 'aarch64-apple-ios,aarch64-apple-ios-sim' || 'aarch64-apple-ios' }}
-      - name: Identify Xcode and Rust versions
+      - run: brew install xcodegen
+      - name: Identify native build inputs
         id: toolchain
-        run: echo "id=$({ xcodebuild -version; rustc -Vv; } | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+        env:
+          SOURCES: ${{ hashFiles('Cargo.*', '.cargo/**', 'rust-toolchain*', 'native/ios-runtime/**', 'native/audio-engine/**', 'ios/build.sh') }}
+        run: |
+          version=$({ xcodebuild -version; rustc -Vv; brew list --versions xcodegen; } | shasum -a 256 | cut -d' ' -f1)
+          echo "key=${RUNNER_ARCH}-$version-$SOURCES" >> "$GITHUB_OUTPUT"
+      - name: Cache unsigned device app
+        if: env.IOS_MODE == 'device'
+        id: app
+        uses: actions/cache@v5
+        with:
+          path: ios/build/iphoneos/Build/Products/Release-iphoneos/SPlayerProbe.app
+          key: ios-app-${{ steps.toolchain.outputs.key }}-${{ hashFiles('ios/App/**', 'public/icons/logo-icon-1024x1024.png') }}
       - name: Cache iOS runtime
+        if: steps.app.outputs.cache-hit != 'true'
         id: runtime
         uses: actions/cache@v5
         with:
           path: ios/build/SPlayerRuntime.xcframework
-          key: ios-${{ runner.arch }}-${{ env.IOS_MODE }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('Cargo.*', '.cargo/**', 'rust-toolchain*', 'native/ios-runtime/**', 'native/audio-engine/**', 'ios/build.sh') }}
+          key: ios-runtime-${{ env.IOS_MODE }}-${{ steps.toolchain.outputs.key }}
       - uses: Swatinem/rust-cache@v2
-        if: steps.runtime.outputs.cache-hit != 'true'
-      - run: brew install xcodegen
+        if: steps.app.outputs.cache-hit != 'true' && steps.runtime.outputs.cache-hit != 'true'
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: bash ios/build.sh "$IOS_MODE"
         env:
+          IOS_APP_CACHED: ${{ steps.app.outputs.cache-hit }}
           IOS_RUNTIME_CACHED: ${{ steps.runtime.outputs.cache-hit }}
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v7
