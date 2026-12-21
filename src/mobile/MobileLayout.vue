@@ -54,24 +54,22 @@ dark.addEventListener("change", applyTheme);
 onUnmounted(() => dark.removeEventListener("change", applyTheme));
 watch(
   () => m.cover,
-  async (url) => {
-    if (!url) {
+  async (artwork) => {
+    if (!artwork) {
       cover.value = defaultCover;
       color = null;
       applyTheme();
       return;
     }
     const image = new Image();
-    image.src = url;
-    try {
-      await image.decode();
-      if (m.cover !== url) return;
-      cover.value = url;
-      color = extractColorFromImageElement(image);
-      applyTheme();
-    } catch {
-      if (m.cover === url) cover.value = defaultCover;
-    }
+    const sample = new Image();
+    image.src = artwork.url;
+    sample.src = artwork.sample;
+    const [art, pixels] = await Promise.allSettled([image.decode(), sample.decode()]);
+    if (m.cover !== artwork) return;
+    cover.value = art.status === "fulfilled" ? artwork.url : defaultCover;
+    color = pixels.status === "fulfilled" ? extractColorFromImageElement(sample) : null;
+    applyTheme();
   },
 );
 const state = computed(() => m.state);

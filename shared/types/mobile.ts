@@ -51,7 +51,7 @@ export type MobileEvent =
   | MobilePage
   | { type: "position"; generation: number; position: number }
   | { type: "lyric"; entryId: string; text: string }
-  | { type: "cover"; entryId: string; url: string }
+  | { type: "cover"; entryId: string; url: string; sample: string }
   | { type: "error"; message: string; request?: string };
 
 export type MobileCommand =

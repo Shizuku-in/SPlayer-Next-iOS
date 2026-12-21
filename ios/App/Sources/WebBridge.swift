@@ -71,6 +71,7 @@ final class Artwork: NSObject, WKURLSchemeHandler {
 final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     weak var web: WKWebView?
     private var page: String?
+    private var sentCover: URL?
     private let root = Bundle.main.resourceURL!.appendingPathComponent("web", isDirectory: true)
     private var index: URL { root.appendingPathComponent("index.html") }
 
@@ -135,6 +136,22 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         player.send(type, args)
     }
 
+    /// 自定义协议的图片不能直接读回像素，每个页面只发送一次当前封面的取色小样
+    func deliverCover(_ artwork: Artwork, entryID: String) {
+        guard page != nil, web?.url == index, let url = artwork.url, url != sentCover,
+              let data = artwork.data, let image = UIImage(data: data) else { return }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let size = CGSize(width: 64, height: 64)
+        let sample = UIGraphicsImageRenderer(size: size, format: format).pngData { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+        sentCover = url
+        deliver(["type": "cover", "entryId": entryID, "url": url.absoluteString,
+                 "sample": "data:image/png;base64," + sample.base64EncodedString()])
+    }
+
     /// 使用 WebKit 的结构化参数，歌词和标题不会被拼入脚本
     func deliver(_ event: [String: Any]) {
         guard let page, let web, web.url == index else { return }
@@ -145,6 +162,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
     func detach() {
         page = nil
+        sentCover = nil
         Player.shared.send("detach")
     }
 }

@@ -220,8 +220,8 @@ final class Player: ObservableObject {
         }
         guard active || type == "page" || type == "error" else { return }
         if type != "artwork" { bridge?.deliver(event) }
-        if (type == "artwork" || type == "state"), let currentID, let url = artwork.url {
-            bridge?.deliver(["type": "cover", "entryId": currentID, "url": url.absoluteString])
+        if (type == "artwork" || type == "state"), let currentID {
+            bridge?.deliverCover(artwork, entryID: currentID)
         }
     }
 

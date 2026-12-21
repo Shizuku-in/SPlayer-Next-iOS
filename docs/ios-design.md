@@ -143,7 +143,7 @@ iOS 复用 `shared/types/` 中的接口类型，在 `ios/bridge/` 独立实现 `
 - Swift 校验 WebView 实例、[主框架和来源](https://developer.apple.com/documentation/webkit/wkframeinfo)，按白名单分发命令并校验参数。登录页和隐藏网页使用独立配置，不注入业务 Bridge
 - 请求绑定页面会话和请求 ID。页面销毁时释放订阅、取消页面查询，已提交的播放操作继续执行。封面通过 `WKURLSchemeHandler` 处理 `cache://` 和 `streaming-cover://`，只允许读取当前曲目或已发布的列表项，鉴权留在核心
 - `window.api.system.platform` 扩展为支持 `ios`。首版提供 `MobileLayout.vue`、底部导航、MiniPlayer、安全区和竖屏播放页，保留 AMLL 逐字歌词。核心触控区域至少为 `44 × 44 pt`
-- 小封面使用 300 px 缩略图，默认关闭复杂背景和大面积模糊。界面隐藏时停止动画、FFT 计算与高频 UI 推送，核心继续消费播放进度和状态事件
+- 小封面使用 300 px 缩略图。原生端向可见页面提供当前封面的 64 × 64 取色样本，桌面取色算法无需跨域读取像素。仅展开播放页时使用静态封面模糊背景。界面隐藏时停止动画、FFT 计算与高频 UI 推送，核心继续消费播放进度和状态事件
 
 ## 数据源与存储
 

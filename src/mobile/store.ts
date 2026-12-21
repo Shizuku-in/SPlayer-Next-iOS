@@ -14,7 +14,7 @@ export const send = api.send;
 /** 仅镜像核心确认的状态，不在页面启动或恢复时重播 */
 export const useMobile = defineStore("mobile", () => {
   const state = shallowRef<MobileState>();
-  const cover = ref("");
+  const cover = shallowRef<Extract<MobileEvent, { type: "cover" }>>();
   const lyric = ref("");
   const view = ref<Collection>("local");
   const tracks = shallowRef<MobileTrack[]>([]);
@@ -69,7 +69,7 @@ export const useMobile = defineStore("mobile", () => {
         if (old && event.sequence <= old.sequence) return;
         const changed = event.current?.entryId !== current.value?.entryId;
         if (changed) {
-          cover.value = "";
+          cover.value = undefined;
           lyric.value = "";
         }
         state.value = event;
@@ -97,7 +97,7 @@ export const useMobile = defineStore("mobile", () => {
         if (event.entryId === current.value?.entryId) lyric.value = event.text;
         return;
       case "cover":
-        if (event.entryId === current.value?.entryId) cover.value = event.url;
+        if (event.entryId === current.value?.entryId) cover.value = event;
         return;
       case "page":
         if (event.request !== request || event.view !== view.value) return;
