@@ -9,6 +9,10 @@ declare const __splayerHost: {
   url(input: string, base: string): string;
   now(): number;
   pause(): void;
+  stop(): void;
+  discard(id: string): void;
+  server(url: string): void;
+  save(key: string, value: string): void;
 };
 export const host = __splayerHost;
 

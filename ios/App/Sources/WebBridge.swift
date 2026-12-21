@@ -1,0 +1,130 @@
+import SwiftUI
+import WebKit
+
+/// 只提供当前曲目的内存封面，不接受磁盘路径和远程地址
+@MainActor
+final class Artwork: NSObject, WKURLSchemeHandler {
+    var url: URL?
+    var data: Data?
+
+    func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
+        guard let url, let data, task.request.url == url else {
+            task.didFailWithError(URLError(.fileDoesNotExist))
+            return
+        }
+        task.didReceive(URLResponse(url: url, mimeType: "image/jpeg", expectedContentLength: data.count, textEncodingName: nil))
+        task.didReceive(data)
+        task.didFinish()
+    }
+
+    /// 同步交付内存数据，无在途下载
+    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
+}
+
+@MainActor
+final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+    weak var web: WKWebView?
+    private var page: String?
+    private let root = Bundle.main.resourceURL!.appendingPathComponent("web", isDirectory: true)
+    private var index: URL { root.appendingPathComponent("index.html") }
+
+    /// 页面重载不重建播放器
+    func mount(_ view: WKWebView) {
+        web = view
+        Player.shared.bridge = self
+        view.navigationDelegate = self
+        view.loadFileURL(index, allowingReadAccessTo: root)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        decisionHandler(action.targetFrame?.isMainFrame == true && action.request.url == index ? .allow : .cancel)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        detach()
+        mount(webView)
+    }
+
+    /// 校验页面身份和命令参数，不转发页面提交的可选私有字段
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let web, message.webView === web, message.frameInfo.isMainFrame,
+              message.frameInfo.request.url == index, web.url == index,
+              let body = message.body as? [String: Any],
+              let session = body["page"] as? String, UUID(uuidString: session) != nil,
+              let type = body["type"] as? String else { return }
+        if type == "snapshot" && page == nil { page = session }
+        guard page == session else { return }
+        let player = Player.shared
+        let views = ["local", "streaming", "netease", "favorites", "history", "playlist", "queue"]
+        var args: [String: Any] = [:]
+        switch type {
+        case "snapshot", "play", "pause", "previous", "next", "favorite": break
+        case "accounts": player.showAccounts = true; return
+        case "seek", "speed":
+            let key = type == "seek" ? "position" : "speed"
+            guard let n = body[key] as? Double, n.isFinite, n >= 0 else { return }
+            args[key] = n
+        case "mode":
+            guard let mode = body["mode"] as? String, ["list", "one", "shuffle"].contains(mode) else { return }
+            args["mode"] = mode
+        case "collect":
+            guard let name = body["name"] as? String, !name.isEmpty, name.count <= 50 else { return }
+            args["name"] = name
+        case "browse":
+            guard let view = body["view"] as? String, views.contains(view),
+                  let request = body["request"] as? String, request.hasPrefix(session + ":"), request.count < 80,
+                  let offset = body["offset"] as? Int, offset >= 0,
+                  let query = body["query"] as? String, query.count <= 160 else { return }
+            args = ["view": view, "request": request, "offset": offset, "query": query]
+            if let revision = body["revision"] as? Int { args["revision"] = revision }
+        case "select", "append", "remove", "move":
+            guard let view = body["view"] as? String, views.contains(view),
+                  let index = body["index"] as? Int, index >= 0,
+                  let revision = body["revision"] as? Int, revision >= 0 else { return }
+            args = ["view": view, "index": index, "revision": revision]
+            if let to = body["to"] as? Int { args["to"] = to }
+        default: return
+        }
+        player.send(type, args)
+    }
+
+    /// 使用 WebKit 的结构化参数，歌词和标题不会被拼入脚本
+    func deliver(_ event: [String: Any]) {
+        guard let page, let web, web.url == index else { return }
+        if let request = event["request"] as? String, !request.hasPrefix(page + ":") { return }
+        web.callAsyncJavaScript("window.splayerReceive?.(page, event)",
+            arguments: ["page": page, "event": event], in: nil, in: .page, completionHandler: nil)
+    }
+
+    func detach() {
+        page = nil
+        Player.shared.send("detach")
+    }
+}
+
+struct MobileView: UIViewRepresentable {
+    func makeCoordinator() -> WebBridge { WebBridge() }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.userContentController.add(context.coordinator, name: "player")
+        for scheme in ["cache", "streaming-cover"] {
+            config.setURLSchemeHandler(Player.shared.artwork, forURLScheme: scheme)
+        }
+        let web = WKWebView(frame: .zero, configuration: config)
+        web.scrollView.contentInsetAdjustmentBehavior = .never
+        web.scrollView.isScrollEnabled = false
+        web.isOpaque = false
+        context.coordinator.mount(web)
+        return web
+    }
+
+    func updateUIView(_ web: WKWebView, context: Context) {}
+
+    static func dismantleUIView(_ web: WKWebView, coordinator: WebBridge) {
+        coordinator.detach()
+        web.configuration.userContentController.removeScriptMessageHandler(forName: "player")
+    }
+}

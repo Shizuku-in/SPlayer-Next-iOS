@@ -18,11 +18,60 @@ const key = {
   publicKey: publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("base64"),
   sk: "fixture",
 };
+// 原生 HTTP 解码测试需要可按字节定位的 PCM 文件
+const wave = Buffer.alloc(44 + 48000 * 4);
+wave.write("RIFF");
+wave.writeUInt32LE(wave.length - 8, 4);
+wave.write("WAVEfmt ", 8);
+wave.writeUInt32LE(16, 16);
+wave.writeUInt16LE(1, 20);
+wave.writeUInt16LE(2, 22);
+wave.writeUInt32LE(48000, 24);
+wave.writeUInt32LE(192000, 28);
+wave.writeUInt16LE(4, 32);
+wave.writeUInt16LE(16, 34);
+wave.write("data", 36);
+wave.writeUInt32LE(wave.length - 44, 40);
 const server = createServer(async (request, response) => {
   let body = "";
   for await (const chunk of request) body += chunk;
   const params = new URLSearchParams(body);
-  if (request.url === "/eapi/search/get") {
+  const remote = new URL(request.url ?? "/", "http://localhost");
+  if (["/rest/stream", "/Audio/a/stream", "/42"].includes(remote.pathname)) {
+    const offset = Number(request.headers.range?.match(/^bytes=(\d+)-/)?.[1] ?? 0);
+    response.setHeader("Content-Type", "audio/wav");
+    response.setHeader("Accept-Ranges", "bytes");
+    response.setHeader("Content-Length", wave.length - offset);
+    if (request.headers.range) {
+      response.statusCode = 206;
+      response.setHeader("Content-Range", `bytes ${offset}-${wave.length - 1}/${wave.length}`);
+    }
+    response.end(wave.subarray(offset));
+  } else if (remote.pathname.endsWith("/Items/a")) {
+    response.end(JSON.stringify({ Id: "a", MediaSources: [{ Id: "media-1" }] }));
+  } else if (remote.pathname === "/eapi/song/lyric/v1") {
+    response.end(JSON.stringify({ code: 200, lrc: { lyric: "[00:00.00]在线歌词" } }));
+  } else if (remote.pathname === "/rest/ping") {
+    response.end(JSON.stringify({ "subsonic-response": { status: "ok", openSubsonic: true } }));
+  } else if (remote.pathname === "/rest/search3") {
+    const first = remote.searchParams.get("songOffset") === "0";
+    response.end(
+      JSON.stringify({
+        "subsonic-response": {
+          status: "ok",
+          searchResult3: { song: first ? [{ id: "a", title: "远端" }] : [] },
+        },
+      }),
+    );
+  } else if (request.url === "/Users/AuthenticateByName") {
+    response.end(JSON.stringify({ AccessToken: "fixture-only", User: { Id: "test" } }));
+  } else if (remote.pathname.endsWith("/Items")) {
+    response.end(
+      JSON.stringify({
+        Items: remote.searchParams.get("StartIndex") === "0" ? [{ Id: "a", Name: "远端" }] : [],
+      }),
+    );
+  } else if (request.url === "/eapi/search/get") {
     const search = eapiReqDecrypt(params.get("params") ?? "");
     const { s } = search?.data as { s: string };
     const reply = JSON.stringify({ code: 200, result: { songs: [{ id: 42, name: s }] } });
@@ -40,7 +89,7 @@ const server = createServer(async (request, response) => {
     request.url === "/xeapi/song/enhance/player/url/v1" &&
     ["C", "S", "R"].every((k) => params.get(k))
   ) {
-    const body = { code: 200, data: [{ id: 42, url: "https://example.invalid/42" }] };
+    const body = { code: 200, data: [{ id: 42, url: "https://audio.music.126.net/42" }] };
     response.end(encrypt(Buffer.from(EAPI_KEY), gzipSync(JSON.stringify(body))));
   } else response.writeHead(400).end();
 });
@@ -60,8 +109,9 @@ try {
       "--lib",
       "--",
       "--include-ignored",
-      "--skip",
-      "pipewire_",
+      ...(process.argv.includes("--audio")
+        ? ["pipewire_", "--test-threads=1"]
+        : ["--skip", "pipewire_"]),
     ],
     {
       stdio: "inherit",

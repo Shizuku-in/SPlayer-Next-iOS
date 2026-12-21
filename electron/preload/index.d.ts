@@ -45,7 +45,7 @@ declare global {
       vocalBalance: VocalBalanceApi;
       system: {
         installType: "nsis" | "portable" | "appx" | "dmg" | "appimage";
-        platform: NodeJS.Platform;
+        platform: NodeJS.Platform | "ios";
         osInfo: {
           type: string;
           arch: string;

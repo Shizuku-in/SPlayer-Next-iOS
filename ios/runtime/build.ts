@@ -64,7 +64,13 @@ await build({
   publicDir: false,
   plugins: [boundary],
   define: { "process.platform": '"ios"' },
-  resolve: { alias: { "@main/utils/proxy": shim("platform"), "@main": main } },
+  resolve: {
+    alias: {
+      "@main/utils/proxy": shim("platform"),
+      "@main": main,
+      "@shared": path.join(root, "shared"),
+    },
+  },
   build: {
     target: "es2022",
     outDir: "ios/dist",

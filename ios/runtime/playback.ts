@@ -1,9 +1,17 @@
+import type { Track } from "@shared/types/player";
+import type { MobileCommand, MobileMode, MobileState } from "@shared/types/mobile";
 import { call, host } from "./host";
+import { Library, restore, summary, type Entry } from "./library";
+import {
+  accountStatus,
+  configure,
+  fetchCover,
+  fetchLyrics,
+  resolveSource,
+  type MediaSource,
+  type Accounts,
+} from "./sources";
 
-interface Track {
-  path: string;
-  title: string;
-}
 interface Status {
   generation: number;
   playing: boolean;
@@ -11,130 +19,541 @@ interface Status {
   duration: number;
   rate: number;
   channels: number;
+  lyric?: string;
+}
+interface StoredQueue {
+  entries: Entry[];
+  order: string[];
+  mode: MobileMode;
+  revision: number;
+}
+type Command =
+  | MobileCommand
+  | { type: "interrupt" | "checkpoint" | "route" | "detach" }
+  | { type: "resume"; allowed: boolean }
+  | { type: "configure"; accounts: Accounts };
+type Edit = Extract<MobileCommand, { index: number }>;
+interface Prepared {
+  id: string;
+  cancel: AbortController;
+  source?: MediaSource;
+  ready?: boolean;
 }
 
-export interface AudioCommand {
-  type: "scan" | "select" | "next" | "pause" | "play" | "seek" | "route" | "interrupt" | "resume";
-  index?: number;
-  position?: number;
-  allowed?: boolean;
+/** 生成独立条目标识，重复曲目可以共存 */
+function entry(track: Track, originId: string): Entry {
+  return {
+    track,
+    entryId: host.random(12),
+    context: { originId, originType: "page", provider: track.source },
+  };
 }
 
-/** 0B 本地顺序播放，命令和曲终事件始终在同一运行时处理 */
+/** 核心持有唯一队列，网络和音频操作提交前均核对代次 */
 export class PlaybackController {
-  private tracks: Track[] = [];
-  private index = -1;
+  private library = new Library();
+  private queue = restore<StoredQueue>("queue", {
+    entries: [],
+    order: [],
+    mode: "list",
+    revision: 0,
+  });
+  private current?: Entry;
+  private status: Status = {
+    generation: 0,
+    playing: false,
+    position: 0,
+    duration: 0,
+    rate: 0,
+    channels: 0,
+  };
+  private speed = 1;
   private intent = false;
   private interrupted = false;
-  private resumeAfterInterruption = false;
-  private generation = 0;
-  private revision = 0;
-  private pending = Promise.resolve();
-  private playing = false;
+  private resume = false;
   private loaded = false;
+  private loading = false;
+  private error = "";
+  private sequence = 0;
+  private epoch = 0;
+  private pending = Promise.resolve();
+  private active = new AbortController();
+  private prepared?: Prepared;
+  private session?: MediaSource["session"];
+  private recorded = false;
+  private retry = false;
+  private lyric = "";
+  private lastSave = 0;
+  private lastFrame = 0;
 
-  /** 只发布已确认的输出状态 */
-  private update(status: Status) {
-    this.generation = status.generation;
-    this.playing = status.playing;
-    host.notify(JSON.stringify({ type: "status", index: this.index, ...status }));
+  /** 冷启动仅恢复位置和元数据，收到播放命令后重新取链 */
+  constructor() {
+    const saved = restore("progress", { id: "", position: 0, speed: 1 });
+    this.current = this.queue.entries.find((e) => e.entryId === saved.id);
+    if (this.current) {
+      this.status.position = saved.position;
+      this.status.duration = this.current.track.duration;
+      this.speed = saved.speed;
+    }
   }
 
-  /** 立即静音，阻止在途操作自动恢复 */
-  private pause() {
-    this.intent = false;
-    this.playing = false;
-    host.pause();
-    host.notify(JSON.stringify({ type: "paused" }));
+  /** 位置单独落盘，避免定时重写整条队列 */
+  private checkpoint() {
+    host.save(
+      "progress",
+      JSON.stringify({
+        id: this.current?.entryId,
+        position: this.status.position,
+        speed: this.speed,
+      }),
+    );
+    this.lastSave = host.now();
   }
 
-  /** 按顺序重建设备和切歌，过期加载始终以暂停状态提交 */
-  dispatch(command: AudioCommand) {
-    const { type } = command;
-    if (type === "interrupt") {
-      if (!this.interrupted) this.resumeAfterInterruption = this.intent && this.playing;
-      this.interrupted = true;
-      this.pause();
-      return;
+  /** 每个状态包均为完整快照，进度帧不占状态序号 */
+  private publish() {
+    const e = this.current;
+    const { position, playing, duration, generation, rate, channels } = this.status;
+    const state: MobileState = {
+      type: "state",
+      sequence: ++this.sequence,
+      queueRevision: this.queue.revision,
+      count: this.queue.entries.length,
+      index: e ? this.queue.entries.indexOf(e) : -1,
+      current: e ? summary(e.track, e.entryId) : null,
+      mode: this.queue.mode,
+      position,
+      playing,
+      duration,
+      generation,
+      rate,
+      channels,
+      speed: this.speed,
+      loading: this.loading,
+      error: this.error,
+      favorite: this.library.favorites.some((t) => t.id === e?.track.id),
+      playlists: [...this.library.playlists.keys()],
+      ...accountStatus(),
+    };
+    host.notify(JSON.stringify(state));
+  }
+
+  /** 切换、编辑或变更输出设备时释放旧候选 */
+  private discard() {
+    if (this.prepared) {
+      this.prepared.cancel.abort();
+      host.discard(this.prepared.id);
+      this.prepared = undefined;
     }
-    if (type === "resume") {
-      if (!this.interrupted) return;
-      this.interrupted = false;
-      this.intent = !!command.allowed && this.resumeAfterInterruption;
-      this.resumeAfterInterruption = false;
-      if (!this.intent) return;
-    } else if (type === "pause") {
-      this.resumeAfterInterruption = false;
-      this.pause();
+  }
+
+  /** 随机队尾在曲终时才重排，避免提前加载错误候选 */
+  private preload() {
+    const { entries, mode } = this.queue;
+    if (
+      !this.current ||
+      !this.status.playing ||
+      entries.length < 2 ||
+      mode === "one" ||
+      this.prepared
+    )
       return;
-    } else if (type === "select" || type === "next" || type === "play") {
-      this.resumeAfterInterruption = false;
-      if (this.interrupted || !this.tracks.length) return;
-      if (
-        type === "select" &&
-        (command.index === undefined ||
-          !Number.isInteger(command.index) ||
-          !this.tracks[command.index])
-      )
-        return;
-      this.intent = true;
-    } else if (this.interrupted || !["seek", "route", "scan"].includes(type)) return;
-    const selection = type === "select" || type === "next" || (type === "play" && this.index < 0);
-    if (selection) {
-      const index = type === "select" ? command.index : (this.index + 1) % this.tracks.length;
-      if (index == null || !this.tracks[index]) return;
-      this.index = index;
-      this.revision++;
-      this.loaded = false;
-      this.playing = false;
-      host.pause();
-    }
-    const revision = this.revision;
-    this.pending = this.pending
-      .then(async () => {
-        if (revision !== this.revision) return;
-        if (type === "scan") {
-          const tracks = await call<Track[]>("scan", null);
-          if (this.index >= 0) return;
-          this.tracks = tracks;
-          host.notify(
-            JSON.stringify({ type: "library", titles: tracks.map((track) => track.title) }),
+    const index = entries.indexOf(this.current) + 1;
+    if (index === entries.length && mode === "shuffle") return;
+    const next = entries[index % entries.length];
+    const prepared: Prepared = { id: next.entryId, cancel: new AbortController() };
+    this.prepared = prepared;
+    const signal = prepared.cancel.signal;
+    void resolveSource(next.track, signal)
+      .then(async (source) => {
+        if (this.prepared !== prepared) return;
+        prepared.source = source;
+        if (source.path)
+          prepared.ready = await call<boolean>(
+            "prepare",
+            { path: source.path, prepared: prepared.id },
+            signal,
           );
-          return;
-        }
-        if (this.index < 0) return;
-        let status: Status | undefined;
-        if (!this.loaded) {
-          status = await call<Status>("load", this.tracks[this.index].path);
-          if (revision !== this.revision) return;
-          this.loaded = true;
-        } else if (type === "seek") status = await call<Status>("seek", command.position);
-        else if (type === "route" || type === "resume")
-          status = await call<Status>("rebuild", null);
-        if (revision !== this.revision) return;
-        if (this.intent && !status?.playing) status = await call<Status>("play", null);
-        if (revision !== this.revision) return;
-        if (!this.intent && status?.playing) {
-          this.pause();
-          status.playing = false;
-        }
-        if (status) this.update(status);
       })
       .catch(() => {
-        if (revision !== this.revision) return;
-        this.pause();
-        host.notify(JSON.stringify({ type: "error", message: "音频操作失败" }));
+        if (this.prepared === prepared) this.discard();
       });
   }
 
-  /** 忽略旧曲和暂停后迟到的事件 */
+  /** 保留当前项并打乱其余条目，跨轮时避免连续播放同一项 */
+  private shuffle(keep: boolean) {
+    const items = this.queue.entries;
+    for (let i = items.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [items[i], items[j]] = [items[j], items[i]];
+    }
+    const index = this.current ? items.indexOf(this.current) : -1;
+    if (keep && index > 0) items.unshift(...items.splice(index, 1));
+    if (!keep && index === 0 && items.length > 1) items.push(items.shift()!);
+  }
+
+  /** 编辑后旧页面的行号失效 */
+  private saveQueue() {
+    this.discard();
+    this.queue.revision++;
+    host.save("queue", JSON.stringify(this.queue));
+  }
+
+  /** 终止与当前目标冲突的任务，迟到事件不得覆盖新曲 */
+  private reset(sameRound = false) {
+    this.epoch++;
+    this.active.abort();
+    this.active = new AbortController();
+    if (this.loading) host.stop();
+    else host.pause();
+    this.loading = this.loaded = this.status.playing = false;
+    if (!sameRound) {
+      void this.session?.stop();
+      this.session = undefined;
+      this.recorded = this.retry = false;
+      this.lyric = "";
+    }
+  }
+
+  /** 从命中的预载槽位或新音源开始一轮播放 */
+  private choose(next: Entry) {
+    let prepared = this.prepared?.id === next.entryId ? this.prepared : undefined;
+    if (
+      prepared?.source &&
+      (!prepared.source.path || prepared.ready) &&
+      (!prepared.source.refreshAt || Date.now() < prepared.source.refreshAt)
+    ) {
+      this.prepared = undefined;
+    } else {
+      this.discard();
+      prepared = undefined;
+    }
+    this.reset();
+    this.current = next;
+    this.intent = !this.interrupted;
+    this.resume = false;
+    this.status = {
+      position: 0,
+      generation: 0,
+      duration: next.track.duration,
+      playing: false,
+      rate: 0,
+      channels: 0,
+    };
+    this.checkpoint();
+    this.schedule("play", undefined, prepared);
+  }
+
+  /** 自动曲终尊重单曲循环，显式操作始终切换曲目 */
+  private step(delta: number, ended = false) {
+    const { entries, mode } = this.queue;
+    if (!entries.length) return;
+    const index = this.current ? entries.indexOf(this.current) : -1;
+    if (ended && mode === "one" && this.current) return this.choose(this.current);
+    if (mode === "shuffle" && delta === 1 && index === entries.length - 1) {
+      this.shuffle(false);
+      this.saveQueue();
+    }
+    this.choose(entries[(index + delta + entries.length) % entries.length]);
+  }
+
+  /** 缩略图只进入原生缓存，歌词可以在界面重新订阅后重发 */
+  private metadata(e: Entry, local?: string) {
+    const signal = this.active.signal;
+    const notify = (text?: string | null) => {
+      if (signal.aborted) return;
+      this.lyric = text ?? "";
+      host.notify(JSON.stringify({ type: "lyric", entryId: e.entryId, text: this.lyric }));
+    };
+    if (e.track.source === "local") notify(local);
+    else
+      void fetchLyrics(e.track, signal)
+        .then(notify)
+        .catch(() => notify());
+    void fetchCover(e.track, signal)
+      .then((data) => {
+        if (data && !signal.aborted)
+          host.notify(
+            JSON.stringify({
+              type: "artwork",
+              entryId: e.entryId,
+              data,
+              streaming: e.track.source === "streaming",
+            }),
+          );
+      })
+      .catch(() => {});
+  }
+
+  /** 串行提交引擎操作，暂停立即生效，取链和预载可独立取消 */
+  private schedule(
+    action: "play" | "seek" | "route" | "speed",
+    value?: number,
+    prepared?: Prepared,
+  ) {
+    const e = this.current;
+    if (!e) return;
+    const epoch = this.epoch;
+    const signal = this.active.signal;
+    this.error = "";
+    if (!this.loaded) this.loading = true;
+    this.publish();
+    this.pending = this.pending
+      .then(async () => {
+        if (epoch !== this.epoch) return;
+        let state: Status | undefined;
+        let fresh = false;
+        if (!this.loaded) {
+          const source = prepared?.source ?? (await resolveSource(e.track, signal));
+          if (epoch !== this.epoch) return;
+          state = await call<Status>(
+            "load",
+            {
+              path: source.path,
+              url: source.url,
+              streaming: source.streaming,
+              position: this.status.position,
+              prepared: prepared?.ready ? prepared.id : undefined,
+            },
+            signal,
+          );
+          if (epoch !== this.epoch) return;
+          this.loaded = fresh = true;
+          this.session ??= source.session;
+          this.metadata(e, state.lyric);
+          if (this.speed !== 1) state = await call<Status>("speed", this.speed, signal);
+        }
+        if (action === "seek") {
+          state = await call<Status>("seek", value, signal);
+          this.session?.seek(state.position);
+        } else if (action === "route" && !fresh)
+          state = await call<Status>("rebuild", null, signal);
+        else if (action === "speed") state = await call<Status>("speed", value, signal);
+        if (epoch !== this.epoch) return;
+        if (this.intent && !(state ?? this.status).playing)
+          state = await call<Status>("play", null, signal);
+        if (epoch !== this.epoch) return;
+        if (state) this.status = state;
+        if (!this.intent && this.status.playing) {
+          host.pause();
+          this.status.playing = false;
+        }
+        this.loading = false;
+        this.session?.state(this.status.playing);
+        if (this.status.playing && !this.recorded) {
+          this.library.played(e.track);
+          this.recorded = true;
+        }
+        this.checkpoint();
+        this.publish();
+        this.preload();
+      })
+      .catch(() => {
+        if (epoch !== this.epoch) return;
+        this.loading = false;
+        this.loaded = false;
+        this.error =
+          e.track.source === "local"
+            ? "无法播放，请检查文件是否仍在本机"
+            : "音源不可用，请检查网络或账号权限";
+        this.pause();
+      });
+  }
+
+  /** 手动暂停、耳机拔出均撤销自动恢复 */
+  private pause() {
+    this.intent = false;
+    this.status.playing = false;
+    host.pause();
+    this.session?.state(false);
+    this.checkpoint();
+    this.publish();
+  }
+
+  /** 仅接受当前列表版本和有效行号，保留重复入队项的身份 */
+  private edit(cmd: Edit) {
+    const { entries, mode, revision } = this.queue;
+    const { index, view, type, to } = cmd;
+    if (!Number.isSafeInteger(index) || index < 0) return;
+    if (view !== "queue") {
+      const list = this.library.selection(view, cmd.revision);
+      if (!list[index]) return this.publish();
+      if (type === "append") {
+        const added = entry(list[index], view);
+        entries.push(added);
+        this.queue.order.push(added.entryId);
+        this.saveQueue();
+        if (!this.current) return this.choose(added);
+      } else if (type === "select") {
+        this.queue.entries = list.map((t) => entry(t, view));
+        this.queue.order = this.queue.entries.map((e) => e.entryId);
+        const selected = this.queue.entries[index];
+        if (mode === "shuffle") {
+          this.current = selected;
+          this.shuffle(true);
+        }
+        this.saveQueue();
+        return this.choose(selected);
+      } else return;
+    } else {
+      if (cmd.revision !== revision || !entries[index]) return this.publish();
+      if (type === "select") return this.choose(entries[index]);
+      if (type === "remove") {
+        const [removed] = entries.splice(index, 1);
+        this.queue.order = this.queue.order.filter((id) => id !== removed.entryId);
+        this.saveQueue();
+        if (this.current === removed) {
+          if (entries.length) return this.choose(entries[index % entries.length]);
+          this.reset();
+          this.current = undefined;
+          this.intent = false;
+          this.status = {
+            position: 0,
+            duration: 0,
+            generation: 0,
+            playing: false,
+            rate: 0,
+            channels: 0,
+          };
+          this.error = "";
+          host.stop();
+          this.checkpoint();
+        }
+      } else if (type === "move" && to !== undefined && Number.isSafeInteger(to) && entries[to]) {
+        entries.splice(to, 0, ...entries.splice(index, 1));
+        if (mode !== "shuffle") this.queue.order = entries.map((e) => e.entryId);
+        this.saveQueue();
+      } else return;
+    }
+    this.publish();
+    this.preload();
+  }
+
+  /** 系统、锁屏与页面共用同一命令入口 */
+  dispatch(cmd: Command) {
+    switch (cmd.type) {
+      case "configure": {
+        const { streamingChanged, ncmChanged } = configure(cmd.accounts);
+        const source = this.current?.track.source;
+        this.discard();
+        if (
+          (this.loaded || this.loading) &&
+          ((source === "streaming" && streamingChanged) || (source === "netease" && ncmChanged))
+        ) {
+          this.reset();
+          this.intent = false;
+          this.checkpoint();
+        }
+        this.preload();
+        return this.publish();
+      }
+      case "snapshot":
+        this.publish();
+        if (this.current)
+          host.notify(
+            JSON.stringify({ type: "lyric", entryId: this.current.entryId, text: this.lyric }),
+          );
+        return;
+      case "detach":
+        return this.library.cancel();
+      case "checkpoint":
+        return this.checkpoint();
+      case "browse":
+        return void this.library.browse(cmd, this.queue.entries, this.queue.revision);
+      case "select":
+      case "append":
+      case "move":
+      case "remove":
+        return this.edit(cmd);
+      case "favorite":
+      case "collect":
+        if (this.current)
+          this.library.collect(this.current.track, cmd.type === "collect" ? cmd.name : undefined);
+        return this.publish();
+      case "mode": {
+        if (this.queue.mode === cmd.mode) return;
+        if (cmd.mode === "shuffle") this.shuffle(true);
+        else if (this.queue.mode === "shuffle") {
+          const order = new Map(this.queue.order.map((id, i) => [id, i]));
+          this.queue.entries.sort((a, b) => order.get(a.entryId)! - order.get(b.entryId)!);
+        }
+        this.queue.mode = cmd.mode;
+        this.saveQueue();
+        this.publish();
+        return this.preload();
+      }
+      case "interrupt":
+        if (!this.interrupted) this.resume = this.intent && this.status.playing;
+        this.interrupted = true;
+        return this.pause();
+      case "pause":
+        this.resume = false;
+        return this.pause();
+      case "resume":
+        if (!this.interrupted) return;
+        this.interrupted = false;
+        this.intent = cmd.allowed && this.resume;
+        this.resume = false;
+        if (!this.intent) return;
+        this.discard();
+        return this.schedule("route");
+      case "route":
+        this.discard();
+        if (this.loaded && !this.interrupted) this.schedule("route");
+        return;
+      case "play":
+        if (this.interrupted) return;
+        this.intent = true;
+        return this.schedule("play");
+      case "previous":
+      case "next":
+        return this.step(cmd.type === "next" ? 1 : -1);
+      case "seek":
+        if (
+          this.current &&
+          Number.isFinite(cmd.position) &&
+          cmd.position >= 0 &&
+          cmd.position <= this.status.duration
+        ) {
+          if (!this.loaded && !this.loading) {
+            this.status.position = cmd.position;
+            this.checkpoint();
+            return this.publish();
+          }
+          this.schedule("seek", cmd.position);
+        }
+        return;
+      case "speed":
+        if (![0.75, 1, 1.25, 1.5, 2].includes(cmd.speed)) return;
+        this.speed = cmd.speed;
+        if (this.loaded) return this.schedule("speed", cmd.speed);
+        this.checkpoint();
+        return this.publish();
+    }
+  }
+
+  /** 过滤旧代次。网络源只从最后确认的位置重试一次 */
   event(type: string, generation: number, position: number) {
-    if (generation !== this.generation || !this.playing) return;
-    if (type === "ended" && this.intent) this.dispatch({ type: "next" });
-    if (type === "position") host.notify(JSON.stringify({ type, position }));
-    if (type === "failure") {
+    if (!this.loaded || !this.status.playing || generation !== this.status.generation) return;
+    if (type === "position") {
+      this.status.position = position;
+      this.session?.position(position);
+      if (host.now() - this.lastSave >= 10000) this.checkpoint();
+      if (host.now() - this.lastFrame >= 200) {
+        this.lastFrame = host.now();
+        host.notify(JSON.stringify({ type, position, generation }));
+      }
+    } else if (type === "ended" && this.intent) this.step(1, true);
+    else if (type === "sourceError" && !this.retry && this.current?.track.source !== "local") {
+      this.retry = true;
+      this.discard();
+      this.status.position = position;
+      this.reset(true);
+      this.schedule("play");
+    } else if (type === "failure" || type === "sourceError") {
+      this.loaded = false;
+      this.error = "播放中断，请检查音源或输出设备后重试";
       this.pause();
-      host.notify(JSON.stringify({ type: "error", message: "输出或音源失效" }));
     }
   }
 }

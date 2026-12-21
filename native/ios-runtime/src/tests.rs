@@ -12,7 +12,7 @@ fn launch(directory: &Path) -> (RuntimeHost, mpsc::Receiver<Value>) {
         database: directory.join("library.db"),
         documents: directory.to_owned(),
         notify: Arc::new(move |message| {
-            tx.send(serde_json::from_str(message).unwrap()).unwrap();
+            let _ = tx.send(serde_json::from_str(message).unwrap());
         }),
         fixture: std::env::var("SPLAYER_IOS_FIXTURE").ok(),
     };
@@ -45,8 +45,8 @@ fn migrates_old_library_and_reopens_it() {
     drop(db);
     for _ in 0..2 {
         let (host, rx) = launch(dir.path());
-        send(&host, json!({"type":"scan"}));
-        assert_eq!(receive(&rx), json!({"type":"library","titles":[]}));
+        send(&host, browse("local", ""));
+        assert_eq!(receive(&rx)["tracks"], json!([]));
         drop(host);
     }
     let db = Connection::open(file).unwrap();
@@ -61,51 +61,54 @@ fn migrates_old_library_and_reopens_it() {
     db.prepare("SELECT extra FROM lyric_match_cache").unwrap();
 }
 
+fn browse(view: &str, query: &str) -> Value {
+    json!({"type":"browse","view":view,"query":query,"request":"p1","offset":0})
+}
+
 #[test]
-#[ignore = "由 pnpm test:ios 提供本地 NCM 测试服务"]
-fn ncm_search_url_timeout_and_cancellation() {
-    assert!(std::env::var("SPLAYER_IOS_FIXTURE")
-        .unwrap()
-        .starts_with("http://127.0.0.1:"));
+#[ignore = "由 pnpm test:ios 提供本地协议测试服务"]
+fn remote_library_and_cancellation() {
+    let origin = std::env::var("SPLAYER_IOS_FIXTURE").unwrap();
+    assert!(origin.starts_with("http://127.0.0.1:"));
     let dir = tempfile::tempdir().unwrap();
     let (host, rx) = launch(dir.path());
-    send(&host, json!({"type":"search","id":1,"keywords":"声 音+"}));
-    let result = receive(&rx);
-    assert_eq!(
-        result["body"]["result"]["songs"][0]["name"], "声 音+",
-        "{result}"
-    );
-    send(&host, json!({"type":"songUrl","id":2,"songId":42}));
-    let result = receive(&rx);
-    assert_eq!(
-        result["body"]["data"][0]["url"], "https://example.invalid/42",
-        "{result}"
-    );
-
-    send(
-        &host,
-        json!({"type":"search","id":3,"keywords":"延迟","timeout":50}),
-    );
-    assert_eq!(
-        receive(&rx),
-        json!({"type":"search","id":3,"error":"timeout"})
-    );
-    send(&host, json!({"type":"search","id":4,"keywords":"延迟"}));
-    send(&host, json!({"type":"cancel","id":4}));
-    send(&host, json!({"type":"search","id":4,"keywords":"新曲"}));
-    let result = receive(&rx);
-    assert_eq!(
-        result["body"]["result"]["songs"][0]["name"], "新曲",
-        "{result}"
-    );
-    assert!(matches!(
-        rx.recv_timeout(Duration::from_millis(400)),
-        Err(mpsc::RecvTimeoutError::Timeout)
-    ));
+    send(&host, browse("netease", "延迟"));
+    send(&host, browse("netease", "声 音+"));
+    let page = receive(&rx);
+    assert_eq!(page["tracks"][0]["title"], "声 音+", "{page}");
+    assert!(rx.recv_timeout(Duration::from_millis(400)).is_err());
+    for kind in ["navidrome", "jellyfin", "emby"] {
+        let accounts = json!({"cookie":"MUSIC_U=fixture-only","server":{"id":"server","type":kind,"name":"Server","url":origin,"username":"test","password":"fixture-only","mediaRevision":1}});
+        send(&host, json!({"type":"configure","accounts":accounts}));
+        let state = receive(&rx);
+        assert_eq!(state["server"], "Server");
+        assert!(!state.to_string().contains("fixture-only"));
+        send(&host, browse("streaming", ""));
+        let page = receive(&rx);
+        assert_eq!(page["tracks"][0]["title"], "远端", "{kind}: {page}");
+        assert!(!page.to_string().contains("fixture-only"));
+        assert!(!page.to_string().contains(&origin));
+    }
 }
 
 #[path = "../../audio-engine/src/tests/fixtures.rs"]
 mod fixtures;
+
+fn wait_event(rx: &mpsc::Receiver<Value>, matches: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let mut last = Value::Null;
+    loop {
+        let event = rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or_else(|_| panic!("最后的事件 {last}"));
+        if matches(&event) {
+            return event;
+        }
+        if event["type"] != "position" {
+            last = event;
+        }
+    }
+}
 
 #[test]
 #[ignore = "由 scripts/test-pipewire.sh --ios 提供隔离的音频输出"]
@@ -114,51 +117,129 @@ fn pipewire_queue_and_interruption_intent() {
     let tone = fixtures::tone_file(48_000, "ios");
     std::fs::copy(&tone, dir.path().join("a.wav")).unwrap();
     std::fs::rename(tone, dir.path().join("b.wav")).unwrap();
+    std::fs::write(dir.path().join("a.lrc"), "[00:00.00]测试歌词").unwrap();
     let (host, rx) = launch(dir.path());
-    let state = || {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let event = rx
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .unwrap();
-            if event["type"] != "position" {
-                break event;
-            }
-        }
-    };
-    send(&host, json!({"type":"scan"}));
-    assert_eq!(state()["titles"].as_array().unwrap().len(), 2);
-    send(&host, json!({"type":"play"}));
-    let first = state();
-    assert_eq!(first["index"], 0, "{first}");
-    assert_eq!(first["playing"], true);
+    send(&host, browse("local", ""));
+    let page = receive(&rx);
+    assert_eq!(page["tracks"].as_array().unwrap().len(), 2);
+    send(
+        &host,
+        json!({"type":"select","view":"local","index":0,"revision":page["revision"]}),
+    );
+    let lyric = wait_event(&rx, |e| e["type"] == "lyric");
+    assert_eq!(lyric["text"], "[00:00.00]测试歌词");
+    let playing = || wait_event(&rx, |e| e["playing"] == true);
+    let state = || wait_event(&rx, |e| e["type"] == "state" && e["loading"] == false);
+    let first = playing();
+    assert_eq!(first["index"], 0);
     assert_eq!(first["duration"], 1000.0);
-    let second = state();
-    assert_eq!(second["index"], 1, "{second}");
-    assert_eq!(second["playing"], true);
+    let second = playing();
+    assert_eq!(second["index"], 1);
     send(&host, json!({"type":"interrupt"}));
-    assert_eq!(state()["type"], "paused");
+    assert_eq!(state()["playing"], false);
     send(&host, json!({"type":"resume","allowed":true}));
-    assert_eq!(state()["playing"], true);
+    assert_eq!(playing()["index"], 1);
     send(&host, json!({"type":"interrupt"}));
     send(&host, json!({"type":"pause"}));
     send(&host, json!({"type":"resume","allowed":true}));
-    assert_eq!(state()["type"], "paused");
-    assert_eq!(state()["type"], "paused");
+    assert_eq!(state()["playing"], false);
+    assert_eq!(state()["playing"], false);
     send(&host, json!({"type":"route"}));
     let rebuilt = state();
-    assert_eq!(rebuilt["index"], 1);
     assert_eq!(rebuilt["playing"], false);
     assert!(rebuilt["rate"].as_u64().unwrap() > 0);
     send(&host, json!({"type":"seek","position":250}));
-    let seeked = state();
-    assert_eq!(seeked["position"], 250.0);
+    let seeked = wait_event(&rx, |e| e["position"] == 250.0);
     assert_eq!(seeked["playing"], false);
     send(&host, json!({"type":"play"}));
-    assert_eq!(state()["playing"], true);
+    playing();
     send(&host, json!({"type":"interrupt"}));
-    assert_eq!(state()["type"], "paused");
     send(&host, json!({"type":"resume","allowed":false}));
-    send(&host, json!({"type":"route"}));
     assert_eq!(state()["playing"], false);
+    send(&host, json!({"type":"favorite"}));
+    assert_eq!(state()["favorite"], true);
+    send(
+        &host,
+        json!({"type":"append","index":1,"view":"local","revision":page["revision"]}),
+    );
+    assert_eq!(state()["count"], 3);
+    send(
+        &host,
+        json!({"type":"remove","index":0,"view":"queue","revision":second["queueRevision"]}),
+    );
+    assert_eq!(state()["count"], 3);
+    send(&host, browse("queue", ""));
+    let entries = wait_event(&rx, |e| e["type"] == "page");
+    assert_ne!(
+        entries["tracks"][1]["entryId"],
+        entries["tracks"][2]["entryId"]
+    );
+    send(&host, json!({"type":"mode","mode":"shuffle"}));
+    assert_eq!(state()["current"], second["current"]);
+    send(&host, json!({"type":"mode","mode":"list"}));
+    assert_eq!(state()["index"], 1);
+    send(&host, json!({"type":"seek","position":350}));
+    wait_event(&rx, |e| e["position"] == 350.0);
+    send(&host, json!({"type":"snapshot"}));
+    assert_eq!(state()["position"], 350.0);
+    drop(host);
+    let (host, rx) = launch(dir.path());
+    send(&host, json!({"type":"snapshot"}));
+    let restored = receive(&rx);
+    assert_eq!(restored["playing"], false);
+    assert_eq!(restored["current"], second["current"]);
+    assert_eq!(restored["position"], 350.0);
+    assert_eq!(restored["favorite"], true);
+    send(&host, browse("history", ""));
+    assert_eq!(wait_event(&rx, |e| e["type"] == "page")["total"], 2);
+}
+
+#[test]
+#[ignore = "使用隔离音频输出和本机 HTTP 协议服务"]
+fn pipewire_remote_playback_and_credentials() {
+    let origin = std::env::var("SPLAYER_IOS_FIXTURE").unwrap();
+    assert!(origin.starts_with("http://127.0.0.1:"));
+    let dir = tempfile::tempdir().unwrap();
+    let (host, rx) = launch(dir.path());
+    for kind in ["netease", "navidrome", "jellyfin", "emby"] {
+        let view = if kind == "netease" {
+            "netease"
+        } else {
+            "streaming"
+        };
+        let server = json!({"id":kind,"type":kind,"name":kind,"url":origin,"username":"test","password":"fixture-only","mediaRevision":1});
+        send(
+            &host,
+            json!({"type":"configure","accounts":{"server":server}}),
+        );
+        wait_event(&rx, |e| e["type"] == "state");
+        send(&host, browse(view, "测试"));
+        let page = wait_event(&rx, |e| e["type"] == "page");
+        send(
+            &host,
+            json!({"type":"select","view":view,"index":0,"revision":page["revision"]}),
+        );
+        let status = wait_event(&rx, |e| e["type"] == "state" && e["loading"] == false);
+        assert_eq!(status["playing"], true, "{kind} {status}");
+        assert_eq!(status["duration"], 1000.0);
+        assert!(!status.to_string().contains("fixture-only"));
+        send(&host, json!({"type":"pause"}));
+        wait_event(&rx, |e| e["playing"] == false);
+    }
+    drop(host);
+    let db = Connection::open(dir.path().join("library.db")).unwrap();
+    let persisted: String = db
+        .query_row("SELECT group_concat(value) FROM ios_state", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    for forbidden in [
+        "fixture-only",
+        "ApiKey=",
+        "api_key=",
+        "/rest/stream",
+        "audio.music.126.net",
+    ] {
+        assert!(!persisted.contains(forbidden));
+    }
 }

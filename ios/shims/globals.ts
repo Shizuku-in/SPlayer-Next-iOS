@@ -99,14 +99,33 @@ Object.assign(globalThis, {
     }
   },
   URL: class {
+    href: string;
+    search: string;
+    searchParams: URLSearchParams;
     /** 由宿主按标准 URL 规则解析相对地址 */
     constructor(input: string, base = "") {
-      Object.assign(this, JSON.parse(host.url(input, base)));
+      const parsed = JSON.parse(host.url(input, base));
+      this.href = parsed.href;
+      this.search = parsed.search;
+      this.searchParams = new URLSearchParams(parsed.params);
+    }
+    /** 重新拼接适配器补入媒体源 ID 的播放地址 */
+    toString() {
+      const query = this.searchParams.toString();
+      return this.href.split("?")[0] + (query ? "?" + query : "");
     }
   },
   URLSearchParams: class {
-    /** 只接收 NCM 模块构造的表单对象 */
-    constructor(private values: Record<string, string>) {}
+    /** 接收协议层构造的表单对象 */
+    constructor(private values: Record<string, string> = {}) {}
+    /** 更新单值参数 */
+    set(key: string, value: string) {
+      this.values[key] = String(value);
+    }
+    /** 读取封面身份参数 */
+    get(key: string) {
+      return this.values[key] ?? null;
+    }
     /** 序列化请求体 */
     toString() {
       return Object.entries(this.values)

@@ -107,6 +107,19 @@ fn query(db: &Connection, sql: &str) -> Result<String> {
 fn utilities<'js>(ctx: &Ctx<'js>, db: Connection) -> rquickjs::Result<Object<'js>> {
     let host = Object::new(ctx.clone())?;
     let db = Rc::new(db);
+    let store = db.clone();
+    host.set(
+        "save",
+        Func::from(move |key: String, value: String| {
+            store
+                .execute(
+                    "INSERT OR REPLACE INTO ios_state(key,value) VALUES(?1,?2)",
+                    [key, value],
+                )
+                .map(|_| ())
+                .map_err(js_error)
+        }),
+    )?;
     let read = db.clone();
     host.set(
         "sql",
@@ -128,7 +141,7 @@ fn utilities<'js>(ctx: &Ctx<'js>, db: Connection) -> rquickjs::Result<Object<'js
         let url = if base.is_empty() { Url::parse(&input) } else {
             Url::parse(&base).and_then(|url| url.join(&input))
         }.map_err(js_error)?;
-        Ok::<_,rquickjs::Error>(json!({"href":url.as_str(),"search":url.query().map(|s|format!("?{s}")).unwrap_or_default()}).to_string())
+        Ok::<_,rquickjs::Error>(json!({"href":url.as_str(),"search":url.query().map(|s|format!("?{s}")).unwrap_or_default(),"params":url.query_pairs().collect::<HashMap<_,_>>()}).to_string())
     }))?;
     let start = Instant::now();
     host.set(
@@ -150,9 +163,8 @@ fn run(config: Config, tx: mpsc::Sender<Message>, rx: mpsc::Receiver<Message>) -
         let (kind, ms) = match event {
             PlayerEvent::Ended => ("ended", 0.0),
             PlayerEvent::Position { position, .. } => ("position", position * 1000.0),
-            PlayerEvent::OutputStalled
-            | PlayerEvent::OutputFailed
-            | PlayerEvent::SourceError { .. } => ("failure", 0.0),
+            PlayerEvent::OutputStalled | PlayerEvent::OutputFailed => ("failure", 0.0),
+            PlayerEvent::SourceError { position, .. } => ("sourceError", position * 1000.0),
             _ => return,
         };
         let _ = events.send(Message::Audio(kind, generation, ms));
@@ -160,6 +172,7 @@ fn run(config: Config, tx: mpsc::Sender<Message>, rx: mpsc::Receiver<Message>) -
     let services = Services {
         player: player.clone(),
         documents: config.documents.canonicalize()?,
+        server: Default::default(),
         client: reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(20))
@@ -168,7 +181,7 @@ fn run(config: Config, tx: mpsc::Sender<Message>, rx: mpsc::Receiver<Message>) -
         fixture: config.fixture,
     };
     let db = Connection::open(config.database)?;
-    db.execute_batch("PRAGMA journal_mode=WAL;")?;
+    db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS ios_state(key TEXT PRIMARY KEY,value TEXT NOT NULL);")?;
     let runtime = Runtime::new()?;
     runtime.set_max_stack_size(2 << 20);
     runtime.set_memory_limit(64 << 20);
@@ -184,6 +197,18 @@ fn run(config: Config, tx: mpsc::Sender<Message>, rx: mpsc::Receiver<Message>) -
         )?;
         let audio = player.clone();
         host.set("pause", Func::from(move || audio.pause_immediately()))?;
+        let audio = player.clone();
+        host.set("stop", Func::from(move || audio.stop()))?;
+        let audio = player.clone();
+        host.set(
+            "discard",
+            Func::from(move |id: String| audio.cancel_prepared(&id)),
+        )?;
+        let config_server = services.clone();
+        host.set(
+            "server",
+            Func::from(move |url: String| config_server.set_server(&url).map_err(js_error)),
+        )?;
         host.set(
             "start",
             Func::from(move |id: u32, method: String, input: String| {

@@ -89,7 +89,7 @@ children+=("$!")
 
 cargo test -p audio-engine --no-default-features --test playback -- --include-ignored --test-threads=1
 if [[ "${1:-}" == "--ios" ]]; then
-  cargo test --locked -p ios-runtime --lib pipewire_ -- --ignored
+  pnpm exec tsx ios/runtime/test.ts --audio
 fi
 
 # 两组使用同一服务配置，保留每个速率的供数欠载、耗时和重建诊断。

@@ -29,11 +29,20 @@ interface Reply {
 }
 
 /** 返回请求层实际使用的响应字段，原始字节保留至协议层处理 */
-export async function fetchWithProxy(url: string, { signal, headers, body, method }: RequestInit) {
-  const reply = await call<Reply>("http", { url, method, headers, body }, signal ?? undefined);
+export async function fetchWithProxy(
+  url: string,
+  { signal, headers = {}, body = "", method = "GET" }: RequestInit,
+  streaming = false,
+) {
+  const reply = await call<Reply>(
+    "http",
+    { url, method, headers, body, streaming },
+    signal ?? undefined,
+  );
   const bytes = Buffer.from(reply.body, "base64");
   return {
     status: reply.status,
+    ok: reply.status >= 200 && reply.status < 300,
     headers: {
       get: (key: string) => reply.headers[key.toLowerCase()] ?? null,
       getSetCookie: () => reply.cookies,
@@ -45,4 +54,6 @@ export async function fetchWithProxy(url: string, { signal, headers, body, metho
   };
 }
 
-Object.assign(globalThis, { fetch: fetchWithProxy });
+Object.assign(globalThis, {
+  fetch: (url: string, init: RequestInit = {}) => fetchWithProxy(url, init, true),
+});

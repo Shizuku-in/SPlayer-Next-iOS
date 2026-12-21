@@ -3,6 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 pnpm build:ios-core
+pnpm build:ios-web
 export IPHONEOS_DEPLOYMENT_TARGET=16.0
 export CARGO_TARGET_DIR="$PWD/target"
 headers="$PWD/native/ios-runtime/include"
@@ -25,6 +26,11 @@ xcodebuild -create-xcframework \
   -library "$CARGO_TARGET_DIR/aarch64-apple-ios/release/libios_runtime.a" -headers "$headers" \
   -library "$CARGO_TARGET_DIR/aarch64-apple-ios-sim/release/libios_runtime.a" -headers "$headers" \
   -output "$framework"
+mkdir -p ios/build/Assets.xcassets/AppIcon.appiconset
+cp public/icons/logo-icon-1024x1024.png ios/build/Assets.xcassets/AppIcon.appiconset/icon.png
+cat > ios/build/Assets.xcassets/AppIcon.appiconset/Contents.json <<'JSON'
+{"images":[{"filename":"icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}
+JSON
 xcodegen generate --spec ios/App/project.yml
 for sdk in iphoneos iphonesimulator; do
   xcodebuild -project ios/App/SPlayerProbe.xcodeproj -scheme SPlayerProbe -sdk "$sdk" \
@@ -37,6 +43,9 @@ done
 app="$PWD/ios/build/iphoneos/Build/Products/Release-iphoneos/SPlayerProbe.app"
 [[ "$(plutil -extract DTPlatformName raw "$app/Info.plist")" == iphoneos ]]
 [[ -x "$app/SPlayerProbe" && -s "$app/ios-core.bundle.js" ]]
+for resource in index.html app.js app.css; do
+  [[ -s "$app/web/$resource" ]]
+done
 xcrun lipo "$app/SPlayerProbe" -verify_arch arm64
 if [[ -e "$app/embedded.mobileprovision" || -d "$app/_CodeSignature" ]] || codesign -d "$app" 2>/dev/null; then
   echo "真机产物包含签名或描述文件，无法作为未签名 IPA 分发" >&2
@@ -47,6 +56,6 @@ stage=$(mktemp -d "$PWD/ios/build/ipa.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/Payload"
 cp -R "$app" "$stage/Payload/"
-(cd "$stage" && zip -qry SPlayerProbe-unsigned.ipa Payload)
-unzip -tq "$stage/SPlayerProbe-unsigned.ipa"
-mv "$stage/SPlayerProbe-unsigned.ipa" ios/build/
+(cd "$stage" && zip -qry SPlayer-unsigned.ipa Payload)
+unzip -tq "$stage/SPlayer-unsigned.ipa"
+mv "$stage/SPlayer-unsigned.ipa" ios/build/

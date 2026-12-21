@@ -3,6 +3,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use anyhow::{ensure, Context, Result};
@@ -19,6 +20,7 @@ pub(crate) struct Services {
     pub player: Playback,
     pub documents: PathBuf,
     pub client: Client,
+    pub server: Arc<RwLock<Option<Url>>>,
     #[cfg(test)]
     pub fixture: Option<String>,
 }
@@ -29,33 +31,96 @@ struct Request {
     method: String,
     headers: HashMap<String, String>,
     body: String,
+    #[serde(default)]
+    streaming: bool,
 }
 
 impl Services {
-    /// 仅允许核心使用已注册的 NCM 端点，禁止携带会话跨域跳转
+    /// 地址只能由原生设置页写入，旧地址的异步请求不再获得授权
+    pub fn set_server(&self, value: &str) -> Result<()> {
+        let mut server = self
+            .server
+            .write()
+            .map_err(|_| anyhow::anyhow!("配置不可用"))?;
+        *server = None;
+        if !value.is_empty() {
+            let url = Url::parse(value)?;
+            ensure!(
+                matches!(url.scheme(), "http" | "https")
+                    && url.host().is_some()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none(),
+                "无效服务器"
+            );
+            *server = Some(url);
+        }
+        Ok(())
+    }
+
+    /// 同源且在配置的服务路径内才允许发送流媒体凭据
+    fn allowed(&self, url: &Url, streaming: bool) -> bool {
+        if !url.username().is_empty() || url.password().is_some() {
+            return false;
+        }
+        if !streaming {
+            return url.scheme() == "https"
+                && url.port().is_none()
+                && url.host_str().is_some_and(|host| {
+                    host.ends_with(".music.126.net") || host.ends_with(".music.163.com")
+                });
+        }
+        self.server.read().ok().is_some_and(|server| {
+            server.as_ref().is_some_and(|base| {
+                base.origin() == url.origin()
+                    && url
+                        .path()
+                        .starts_with(&format!("{}/", base.path().trim_end_matches('/')))
+            })
+        })
+    }
+
+    /// 仅允许核心使用已注册的协议端点，禁止携带会话跨域跳转
     async fn http(&self, request: Request) -> Result<Value> {
         let url = request.url;
-        ensure!(
-            request.method == "POST"
-                && url.scheme() == "https"
-                && url.port().is_none()
-                && matches!(
-                    (url.host_str(), url.path()),
-                    (Some("interfacepc.music.163.com"), "/eapi/search/get")
-                        | (Some("interface.music.163.com"), "/api/bsr/sk/get")
-                        | (
-                            Some("interface3.music.163.com"),
-                            "/xeapi/song/enhance/player/url/v1"
-                        )
-                ),
-            "未注册的地址"
-        );
+        if request.streaming {
+            ensure!(
+                matches!(request.method.as_str(), "GET" | "POST") && self.allowed(&url, true),
+                "未授权的服务器"
+            );
+        } else {
+            ensure!(
+                request.method == "POST"
+                    && url.scheme() == "https"
+                    && url.port().is_none()
+                    && matches!(
+                        (url.host_str(), url.path()),
+                        (Some("interfacepc.music.163.com"), "/eapi/search/get")
+                            | (Some("interfacepc.music.163.com"), "/eapi/song/lyric/v1")
+                            | (Some("interfacepc.music.163.com"), "/eapi/v3/song/detail")
+                            | (Some("interface.music.163.com"), "/api/bsr/sk/get")
+                            | (
+                                Some("interface3.music.163.com"),
+                                "/xeapi/song/enhance/player/url/v1"
+                            )
+                    ),
+                "未注册的地址"
+            );
+        }
         #[cfg(test)]
         let url = match &self.fixture {
+            Some(origin) if request.streaming && url.origin() == Url::parse(origin)?.origin() => {
+                url
+            }
             Some(origin) => Url::parse(origin)?.join(url.path())?,
             None => url,
         };
-        let mut builder = self.client.post(url).body(request.body);
+        let mut builder = if request.method == "POST" {
+            self.client.post(url).body(request.body)
+        } else {
+            self.client.get(url)
+        };
         for (name, value) in request.headers {
             builder = builder.header(name, value);
         }
@@ -82,8 +147,42 @@ impl Services {
         )
     }
 
+    /// 将相对路径限制在 Documents，防止符号链接越界
+    fn local(&self, name: &str) -> Result<PathBuf> {
+        ensure!(Path::new(name).is_relative(), "需要相对路径");
+        let path = self.documents.join(name).canonicalize()?;
+        ensure!(
+            path.starts_with(&self.documents) && path.is_file(),
+            "无效的曲目路径"
+        );
+        Ok(path)
+    }
+
+    /// 封面只交付受限的 JPEG 缩略图，不传递鉴权地址
+    async fn artwork(&self, data: Value) -> Result<Value> {
+        let bytes = if let Some(link) = data["url"].as_str() {
+            let url = Url::parse(link)?;
+            ensure!(self.allowed(&url, data["streaming"] == true), "无效的封面");
+            let mut response = self.client.get(url).send().await?.error_for_status()?;
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await? {
+                ensure!(bytes.len() + chunk.len() <= 8 * 1024 * 1024, "封面过大");
+                bytes.extend_from_slice(&chunk);
+            }
+            bytes
+        } else {
+            self.player.cover_raw().context("无封面")?
+        };
+        let jpeg = tokio::task::spawn_blocking(move || {
+            audio_engine::metadata::make_thumbnail_jpeg(&bytes, 300)
+        })
+        .await??;
+        Ok(STANDARD.encode(jpeg).into())
+    }
+
     /// 解码、开流和扫描都由工作线程执行，位置只在这里转换单位
     pub async fn run(&self, method: &str, input: &str) -> Result<Value> {
+        let mut lyric = None;
         match method {
             "delay" => {
                 let ms: u32 = serde_json::from_str(input)?;
@@ -91,20 +190,65 @@ impl Services {
                 return Ok(Value::Null);
             }
             "http" => return self.http(serde_json::from_str(input)?).await,
+            "artwork" => return self.artwork(serde_json::from_str(input)?).await,
             "scan" => {
                 let root = self.documents.clone();
                 return tokio::task::spawn_blocking(move || scan(&root)).await?;
             }
-            "load" => {
-                let name: String = serde_json::from_str(input)?;
-                let path = self.documents.join(name).canonicalize()?;
-                ensure!(
-                    path.starts_with(&self.documents) && path.is_file(),
-                    "无效的曲目路径"
-                );
-                self.player
-                    .load(path.to_string_lossy().into_owned(), false, None, None)
-                    .await?;
+            "load" | "prepare" => {
+                let data: Value = serde_json::from_str(input)?;
+                let source = if let Some(name) = data["path"].as_str() {
+                    self.local(name)?.to_string_lossy().into_owned()
+                } else {
+                    let url = Url::parse(data["url"].as_str().context("缺少地址")?)?;
+                    ensure!(self.allowed(&url, data["streaming"] == true), "无效的音源");
+                    #[cfg(test)]
+                    let url = match &self.fixture {
+                        Some(origin) if data["streaming"] != true => {
+                            Url::parse(origin)?.join(url.path())?
+                        }
+                        _ => url,
+                    };
+                    url.into()
+                };
+                let prepared = data["prepared"].as_str().map(String::from);
+                if method == "prepare" {
+                    let task = self.player.prepare_next(
+                        prepared.context("缺少预载 ID")?,
+                        source,
+                        None,
+                        None,
+                    )?;
+                    return Ok(tokio::task::spawn_blocking(move || task.run())
+                        .await??
+                        .into());
+                }
+                let start = data["position"]
+                    .as_f64()
+                    .filter(|v| *v > 0.0)
+                    .map(|v| v / 1000.0);
+                let meta = self
+                    .player
+                    .load(source, false, prepared, start)
+                    .await?
+                    .metadata;
+                if data["path"].is_string() {
+                    lyric = meta
+                        .external_lyrics
+                        .iter()
+                        .find_map(|item| {
+                            let path = Path::new(&item.path).canonicalize().ok()?;
+                            if !path.starts_with(&self.documents)
+                                || !path.is_file()
+                                || path.metadata().ok()?.len() > 512 * 1024
+                            {
+                                return None;
+                            }
+                            std::fs::read_to_string(path).ok()
+                        })
+                        .or(meta.embedded_lyric)
+                        .filter(|s| s.len() <= 512 * 1024);
+                }
             }
             "play" => self.player.play().await?,
             "seek" => {
@@ -113,6 +257,7 @@ impl Services {
                     .await?
             }
             "rebuild" => self.player.reinit_output().await?,
+            "speed" => self.player.set_speed(serde_json::from_str(input)?),
             _ => anyhow::bail!("未注册的宿主方法"),
         }
         let status = self.player.status();
@@ -120,12 +265,12 @@ impl Services {
         Ok(json!({
             "generation": status.generation, "playing": status.state == PlayerState::Playing,
             "position": status.position * 1000.0, "duration": status.duration * 1000.0,
-            "rate":stream.output_sample_rate, "channels":stream.output_channels
+            "rate":stream.output_sample_rate, "channels":stream.output_channels,"lyric":lyric
         }))
     }
 }
 
-/// 只向脚本返回 Documents 内的相对路径与标题
+/// 以目录和相对路径作为身份，覆盖安装后不依赖旧沙盒根路径
 fn scan(root: &Path) -> Result<Value> {
     let tracks = RefCell::new(Vec::new());
     let directory = root.to_str().context("无效的目录")?.to_owned();
@@ -143,7 +288,10 @@ fn scan(root: &Path) -> Result<Value> {
                     let name = path.to_string_lossy().into_owned();
                     tracks
                         .borrow_mut()
-                        .push(json!({"path":name,"title":track.title.as_deref().unwrap_or(&name)}));
+                        .push(json!({"source":"local","id":format!("documents:{name}"),"path":name,
+                           "title":track.title.as_deref().or_else(||path.file_stem()?.to_str()).unwrap_or(&name),
+                           "artists":track.artist.map(|artist|vec![json!({"name":artist})]).unwrap_or_default(),
+                           "album":track.album.map(|album|json!({"name":album})), "duration": (track.duration*1000.0).round()}));
                 }
             }
         },

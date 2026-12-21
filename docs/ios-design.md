@@ -1,18 +1,27 @@
 # iOS 支持架构设计
 
-本文描述计划中的 iOS 架构。首版目标是锁屏后连续播放本地、NCM 和流媒体歌曲，回到前台时界面与实际播放进度一致。
+本文描述 iOS 目标架构与分阶段验收方式。首版目标是锁屏后连续播放本地、NCM 和流媒体歌曲，回到前台时界面与实际播放进度一致。
 
 - 复用 Vue 3、TypeScript 数据源协议和 Rust 音频引擎，Swift 负责系统集成。后续补齐 QM、KG 和插件
 - 在现有仓库原位扩展，保留桌面构建和目录结构，方便持续同步上游 `dev`
 - 首版使用单个 App Target，提供可重签的侧载包。自签、AltStore、SideStore 和 TrollStore 的兼容性分别验证
 
-## 阶段 0 验证入口
+## Phase 1 真机测试
 
-在仓库根目录安装依赖后执行。验证应用最低运行版本为 iOS 16，暂用 SwiftUI 展示本地曲目、进度和实际输出格式。
+从 GitHub Actions 的 iOS 工作流下载 `SPlayer-unsigned.ipa`，重签后安装到 iOS 16 或更高版本。沿用验证版的应用标识。覆盖安装时保持签名团队和重签后的标识一致。
+
+- 将音乐和同名歌词拷入「文件 → 我的 iPhone → SPlayer」，在资料库刷新。点底部播放栏打开播放页，点封面显示歌词，点歌词跳转
+- 从右上角账号入口配置 NCM 会话或一个流媒体服务器。凭据保存在本机钥匙串。首次在前台打开「流媒体」并允许局域网访问
+- 收藏、歌单和最近播放保存在本机。冷启动恢复上次队列和位置，默认暂停。WebView 重建只同步状态
+- 执行文末的真机验收。模拟器启动测试只覆盖空资料库、原生账号页和队列入口
+
+## 核心验证入口
+
+在仓库根目录安装依赖后执行。
 
 - **0A** 运行 `cargo check --locked -p audio-engine --no-default-features`。独立调用方使用 `audio_engine::playback::Playback`，桌面仍默认开启 `napi-binding`
-- **0B** 从 GitHub Actions 的 iOS 工作流下载 `SPlayerProbe-unsigned.ipa`，重签后安装。用「文件」将至少两首歌拷入「我的 iPhone」下的「SPlayer Probe」，扫描并播放，再验证锁屏连播、打断和路由切换
-- **0C** 在 Linux 上运行 `pnpm test:ios`，用真实业务包验证旧库迁移、NCM 搜索与取链、超时和取消。HTTP 使用本地测试响应，不需要账号。随后运行 `bash scripts/test-pipewire.sh --ios` 验证顺序连播与打断恢复。线上服务和真机表现需单独验证
+- **0B** 从 GitHub Actions 的 iOS 工作流下载 `SPlayer-unsigned.ipa`，重签后安装。用「文件」将至少两首歌拷入「我的 iPhone」下的「SPlayer Probe」，扫描并播放，再验证锁屏连播、打断和路由切换
+- **0C** 在 Linux 上运行 `pnpm test:ios`，用真实业务包验证旧库迁移、NCM 搜索、流媒体列表和查询取消。HTTP 使用本地测试响应，不需要账号。随后运行 `bash scripts/test-pipewire.sh --ios` 验证本地连播、打断恢复、队列持久化及在线协议取链和解码。线上服务和真机表现需单独验证
 
 ## 进程与职责
 
@@ -122,7 +131,7 @@ iOS 启动入口跳过桌面 `initPlayer()` 中的 IndexedDB 队列恢复、索�
 iOS 复用 `shared/types/` 中的接口类型，在 `ios/bridge/` 独立实现 `window.api` 和订阅清理。桌面 preload 初始化依赖 `process`、`os` 和 `@electron-toolkit/preload`。iOS 在 Vue 启动前安装 Bridge，替换 `src/bootstrap.ts` 的窗口就绪握手，隔离设备枚举、快捷键和 `window.electron` 等桌面调用。
 
 - Swift 校验 WebView 实例、[主框架和来源](https://developer.apple.com/documentation/webkit/wkframeinfo)，按白名单分发命令并校验参数。登录页和隐藏网页使用独立配置，不注入业务 Bridge
-- 请求绑定页面会话和请求 ID。页面销毁时释放订阅、取消页面查询，已提交的播放操作继续执行。封面通过 `WKURLSchemeHandler` 处理 `cache://` 和 `streaming-cover://`，校验缓存目录边界和服务器身份，鉴权留在核心
+- 请求绑定页面会话和请求 ID。页面销毁时释放订阅、取消页面查询，已提交的播放操作继续执行。封面通过 `WKURLSchemeHandler` 处理 `cache://` 和 `streaming-cover://`，首版只允许读取当前曲目对应的内存缩略图，鉴权留在核心
 - `window.api.system.platform` 扩展为支持 `ios`。首版提供 `MobileLayout.vue`、底部导航、MiniPlayer、安全区和竖屏播放页，保留 AMLL 逐字歌词。核心触控区域至少为 `44 × 44 pt`
 - 小封面使用 300 px 缩略图，默认关闭复杂背景和大面积模糊。界面隐藏时停止动画、FFT 计算与高频 UI 推送，核心继续消费播放进度和状态事件
 
@@ -163,7 +172,7 @@ ios/bridge/              移动端 window.api 与消息协议
 ios/App/                 XcodeGen 工程与 Swift 系统集成
 ```
 
-在装有 Xcode 和 XcodeGen 的 Mac 上运行 `rustup target add aarch64-apple-ios aarch64-apple-ios-sim` 和 `bash ios/build.sh`。脚本生成 XCFramework，分别链接真机和模拟器目标，仅将真机应用打包到 `ios/build/SPlayerProbe-unsigned.ipa`。也可用 Xcode 打开 `ios/App/SPlayerProbe.xcodeproj`，选择签名团队后运行。
+在装有 Xcode 和 XcodeGen 的 Mac 上运行 `rustup target add aarch64-apple-ios aarch64-apple-ios-sim` 和 `bash ios/build.sh`。脚本生成 XCFramework，分别链接真机和模拟器目标，仅将真机应用打包到 `ios/build/SPlayer-unsigned.ipa`。也可用 Xcode 打开 `ios/App/SPlayerProbe.xcodeproj`，选择签名团队后运行。
 
 ## 实施顺序与验收
 
