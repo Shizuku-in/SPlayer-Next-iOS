@@ -97,7 +97,73 @@ fn remote_library_and_cancellation() {
         assert_eq!(page["tracks"][0]["title"], "远端", "{kind}: {page}");
         assert!(!page.to_string().contains("fixture-only"));
         assert!(!page.to_string().contains(&origin));
+        if kind == "navidrome" {
+            send(&host, browse("streaming", "album"));
+            let albums = receive(&rx);
+            assert_eq!(albums["cards"][0]["title"], "服务器专辑", "{albums}");
+            assert!(!albums.to_string().contains("private-id"));
+            let mut detail = browse("detail", "");
+            detail["target"] = albums["cards"][0].clone();
+            send(&host, detail);
+            assert_eq!(receive(&rx)["tracks"][0]["title"], "专辑曲目");
+        }
     }
+}
+
+/// 验证个人接口真实请求边界、红心歌单保护和切换账号后的旧版本隔离
+#[test]
+#[ignore = "由 pnpm test:ios 提供本地协议测试服务"]
+fn personal_library_permissions() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, rx) = launch(dir.path());
+    send(
+        &host,
+        json!({"type":"configure","accounts":{"cookie":"MUSIC_U=fixture-only; __csrf=test"}}),
+    );
+    let state = receive(&rx);
+    let page = |section: &str| {
+        send(&host, browse("personal", section));
+        let result = wait_event(&rx, |event| event["type"] != "state");
+        assert_eq!(result["profile"]["name"], "测试用户", "{result}");
+        assert!(!result.to_string().contains("https://"));
+        result
+    };
+    let manage = |page: &Value, action: &str, row: Option<u32>, value: &str| {
+        let mut cmd = json!({"type":"manage","action":action,"request":"edit","accountRevision":state["accountRevision"],"view":page["view"],"revision":page["revision"],"value":value});
+        if let Some(index) = row {
+            cmd["row"] = json!(index);
+        }
+        send(&host, cmd);
+        wait_event(&rx, |event| event["type"] == "managed")
+    };
+    let liked = page("liked");
+    assert_eq!(liked["tracks"][0]["id"], "42");
+    let menu = manage(&liked, "inspect", Some(0), "");
+    assert_eq!(menu["options"]["liked"], true, "{menu}");
+    assert_eq!(menu["options"]["playlists"].as_array().unwrap().len(), 1);
+    assert!(manage(&liked, "add", Some(0), "88")["error"].is_string());
+    assert!(manage(&liked, "add", Some(0), "89")["error"].is_null());
+    assert!(manage(&liked, "unlikeSong", Some(0), "")["error"].is_null());
+    assert!(manage(&liked, "deleteCloud", Some(0), "")["error"].is_string());
+    let cloud = page("cloud");
+    assert_eq!(cloud["profile"]["used"], 123);
+    assert_eq!(cloud["tracks"][0]["title"], "第一首");
+    assert!(manage(&cloud, "deleteCloud", Some(0), "")["error"].is_null());
+    assert!(manage(&liked, "unlikeSong", Some(0), "")["error"].is_string());
+    assert_eq!(page("saved")["cards"][0]["id"], "90");
+    let created = page("created");
+    assert_eq!(created["cards"][0]["id"], "89");
+    assert!(manage(&created, "create", None, "测试")["error"].is_null());
+    let mut detail = browse("detail", "");
+    detail["target"] = created["cards"][0].clone();
+    send(&host, detail);
+    let list = wait_event(&rx, |event| event["type"] == "page");
+    assert_eq!(manage(&list, "inspect", None, "")["options"]["owned"], true);
+    assert!(manage(&list, "rename", None, "新名字")["error"].is_null());
+    // 业务拒绝不能被 HTTP 成功状态覆盖
+    assert!(manage(&list, "delete", None, "")["error"].is_string());
+    send(&host, json!({"type":"configure","accounts":{}}));
+    assert!(manage(&list, "rename", None, "旧账号")["error"].is_string());
 }
 
 /// 经实际业务包和原生请求边界走通首页、歌手专辑跳转、分类翻页和返回
@@ -321,6 +387,10 @@ fn pipewire_queue_and_interruption_intent() {
     assert_eq!(restored["favorite"], true);
     send(&host, browse("history", ""));
     assert_eq!(wait_event(&rx, |e| e["type"] == "page")["total"], 2);
+    send(&host, browse("stats", ""));
+    let ranking = wait_event(&rx, |e| e["type"] == "page");
+    assert_eq!(ranking["stats"]["plays"], 2, "{ranking}");
+    assert_eq!(ranking["tracks"][0]["plays"], 1);
 }
 
 #[test]

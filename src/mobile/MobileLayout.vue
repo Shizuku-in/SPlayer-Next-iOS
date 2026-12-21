@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import House from "~icons/lucide/house";
+import LibraryActions from "./LibraryActions.vue";
+import LibraryPanel from "./LibraryPanel.vue";
+import Stats from "~icons/lucide/chart-no-axes-column";
 import ExploreHome from "./ExploreHome.vue";
 import DetailHeader from "./DetailHeader.vue";
 import DiscoveryGrid from "./DiscoveryGrid.vue";
@@ -55,6 +58,8 @@ import {
 import type { Collection, MobileTrack, MobileTarget, SearchKind } from "@shared/types/mobile";
 
 const m = useMobile();
+const manager = ref<InstanceType<typeof LibraryActions>>();
+const mine = mobile.mine;
 const { dragging, swipe, tapped } = usePlayerSwipe();
 const reduced = usePreferredReducedMotion();
 const wide = useMediaQuery("(min-width: 720px) and (orientation: landscape)");
@@ -125,7 +130,11 @@ const detailTab = ref("songs");
 const showCards = computed(() =>
   searching.value
     ? m.category !== "song"
-    : m.view === "detail" && !!m.cards.length && detailTab.value === "albums",
+    : m.view === "detail"
+      ? !!m.cards.length && detailTab.value === "albums"
+      : m.view === "personal"
+        ? !!m.state?.signedIn.netease && !["liked", "cloud"].includes(m.query)
+        : ["local", "external", "streaming"].includes(m.view) && !!m.query,
 );
 const inDetail = computed(() => m.view === "detail" || m.view === "daily");
 const menuIndex = ref<number>();
@@ -183,10 +192,12 @@ const tabs = [
 ] as const;
 const sections = [
   { view: "local", name: "本机", icon: Folder },
-  { view: "favorites", name: "收藏", icon: Heart },
+  { view: "personal", name: mine.personal, icon: Account },
+  { view: "favorites", name: mobile.favorites, icon: Heart },
   { view: "downloads", name: "下载", icon: Download },
   { view: "external", name: "外部目录", icon: Drive },
   { view: "history", name: "最近播放", icon: History },
+  { view: "stats", name: mine.stats, icon: Stats },
 ] as const;
 const tab = computed(() =>
   isPlatform(root.value) ? tabs[2] : (tabs.find((t) => t.view === root.value) ?? tabs[1]),
@@ -210,6 +221,8 @@ const labels = {
   daily: "每日推荐",
   detail: mobile.hot,
   local: "本机音乐",
+  personal: mine.personal,
+  stats: mine.stats,
   favorites: "我的收藏",
   history: "最近播放",
   playlist: "我的歌单",
@@ -220,6 +233,8 @@ const labels = {
   queue: "正在播放",
 };
 const empty = computed(() => {
+  if (m.view === "personal" && !state.value?.signedIn.netease) return mobile.signIn;
+  if (showCards.value) return mine.empty;
   if (m.view === "local")
     return "在「文件」中打开「我的 iPhone」，将音乐拷入 SPlayer 文件夹，再点刷新。";
   if (searching.value) return m.query ? searchText.noResults : searchText.emptyKeyword;
@@ -255,6 +270,7 @@ watch(
 
 /** 不同数据源独立加载，保留上一次的搜索输入 */
 function open(view: Collection, keyword = "") {
+  if (view === "personal" && !keyword) keyword = "liked";
   m.player = false;
   stack.value = [];
   returning = undefined;
@@ -302,6 +318,20 @@ function back() {
   detailTab.value = last.detailTab;
   m.browse(last.view, last.query, false, last.target, last.revision);
 }
+
+/** 重新挂载或切换歌单时使当前分区保持可见，不影响纵向返回位置 */
+watch(
+  [list, () => m.query, () => state.value?.playlists.length],
+  ([el]) => {
+    const active = el?.querySelector<HTMLElement>(".chips .chosen");
+    const chips = active?.parentElement;
+    if (!active || !chips) return;
+    const left = active.getBoundingClientRect().left - chips.getBoundingClientRect().left;
+    if (left < 0 || left + active.offsetWidth > chips.clientWidth)
+      chips.scrollLeft += left - (chips.clientWidth - active.offsetWidth) / 2;
+  },
+  { flush: "post" },
+);
 
 /** 等待路由过渡和数据同时就绪再还原纵向与横向位置 */
 watch(
@@ -447,6 +477,14 @@ function collect(value: string) {
                 {{ s.name }}
               </button>
               <button
+                v-if="m.view === 'local'"
+                :aria-label="mine.create"
+                @click="manager?.open('create')"
+              >
+                <IconLucidePlus />
+                {{ mine.create }}
+              </button>
+              <button
                 v-for="p in state.playlists"
                 :key="p"
                 :class="{ chosen: m.view === 'playlist' && m.query === p }"
@@ -454,12 +492,6 @@ function collect(value: string) {
               >
                 <Queue />
                 {{ p }}
-              </button>
-            </div>
-            <div v-if="m.view === 'external'" class="account">
-              <span>{{ state.folder || "未选择文件夹" }}</span>
-              <button @click="send({ type: 'folder' })">
-                {{ state.folder ? "重新授权" : "选择目录" }}
               </button>
             </div>
             <div v-if="m.view === 'downloads'" class="account">
@@ -498,6 +530,7 @@ function collect(value: string) {
               }}
               <button @click="send({ type: 'accounts' })">账号设置</button>
             </div>
+            <LibraryPanel @manage="manager?.open($event)" />
             <STabs
               v-if="searching"
               :tabs="kinds"
@@ -516,7 +549,19 @@ function collect(value: string) {
             />
             <div v-if="!showCards && (!searching || m.query)" class="summary">
               <b>
-                {{ m.view === "playlist" ? m.query : inDetail ? artistText.songs : labels[m.view] }}
+                {{
+                  m.view === "playlist"
+                    ? m.query
+                    : m.view === "personal"
+                      ? m.query === "cloud"
+                        ? mine.cloud
+                        : mine.liked
+                      : m.view === "stats"
+                        ? mine.ranking
+                        : inDetail
+                          ? artistText.songs
+                          : labels[m.view]
+                }}
               </b>
               <span>{{ m.total }} 首</span>
               <SButton
@@ -597,7 +642,8 @@ function collect(value: string) {
                       }}{{ song.album ? " · " + song.album : "" }}
                     </small>
                   </span>
-                  <small v-if="song.duration">{{ time(song.duration) }}</small>
+                  <small v-if="song.plays">{{ song.plays }}{{ mine.times }}</small>
+                  <small v-else-if="song.duration">{{ time(song.duration) }}</small>
                 </button>
                 <template v-if="m.view === 'queue'">
                   <button aria-label="上移" :disabled="i === 0" @click="m.edit('move', i, i - 1)">
@@ -611,7 +657,11 @@ function collect(value: string) {
               </article>
             </template>
             <button
-              v-if="showCards ? searching && m.cards.length < m.total : m.tracks.length < m.total"
+              v-if="
+                showCards
+                  ? m.view !== 'detail' && m.cards.length < m.total
+                  : m.tracks.length < m.total
+              "
               class="more"
               :disabled="m.busy"
               @click="m.browse(m.view, m.query, true)"
@@ -961,6 +1011,36 @@ function collect(value: string) {
             <Heart />
             {{ menuFavorite ? mobile.unlike : mobile.like }}
           </button>
+          <button
+            v-if="menuSong.source === 'netease' && state.signedIn.netease"
+            @click="
+              manager?.open('inspect', menuIndex);
+              menuIndex = undefined;
+            "
+          >
+            <IconLucideCloud />
+            {{ mine.online }}
+          </button>
+          <button
+            v-if="m.view === 'playlist'"
+            @click="
+              manager?.open('removeSong', menuIndex);
+              menuIndex = undefined;
+            "
+          >
+            <IconLucideListMinus />
+            {{ mine.removeSong }}
+          </button>
+          <button
+            v-if="m.view === 'personal' && m.query === 'cloud'"
+            @click="
+              manager?.open('deleteCloud', menuIndex);
+              menuIndex = undefined;
+            "
+          >
+            <IconLucideTrash2 />
+            {{ mine.deleteCloud }}
+          </button>
           <button @click="collecting = true">
             <Queue />
             {{ mobile.collect }}
@@ -998,6 +1078,7 @@ function collect(value: string) {
         </section>
       </div>
     </Transition>
+    <LibraryActions ref="manager" @open="open" @back="back" />
     <Transition name="toast">
       <div v-if="m.error" class="notice" role="status">{{ m.error }}</div>
     </Transition>

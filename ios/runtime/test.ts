@@ -145,6 +145,19 @@ const server = createServer(async (request, response) => {
     response.end(JSON.stringify({ Id: "a", MediaSources: [{ Id: "media-1" }] }));
   } else if (remote.pathname === "/eapi/song/lyric/v1") {
     response.end(JSON.stringify({ code: 200, lrc: { lyric: "[00:00.00]在线歌词" } }));
+  } else if (remote.pathname === "/rest/getAlbumList2") {
+    const album =
+      remote.searchParams.get("offset") === "0" ? [{ id: "private-id", name: "服务器专辑" }] : [];
+    response.end(JSON.stringify({ "subsonic-response": { status: "ok", albumList2: { album } } }));
+  } else if (
+    remote.pathname === "/rest/getAlbum" &&
+    remote.searchParams.get("id") === "private-id"
+  ) {
+    response.end(
+      JSON.stringify({
+        "subsonic-response": { status: "ok", album: { song: [{ id: "a", title: "专辑曲目" }] } },
+      }),
+    );
   } else if (remote.pathname === "/rest/ping") {
     response.end(JSON.stringify({ "subsonic-response": { status: "ok", openSubsonic: true } }));
   } else if (remote.pathname === "/rest/search3") {
@@ -169,6 +182,25 @@ const server = createServer(async (request, response) => {
     const item = { id: 89, name: "专辑", picUrl: "https://p1.music.126.net/album.jpg" };
     const song = { id: 41, name: "第一首", al: item, ar: [{ id: 77, name: "歌手" }] };
     const routes: Record<string, unknown> = {
+      "/weapi/nuser/account/get": {
+        profile: { userId: 7, nickname: "测试用户", avatarUrl: item.picUrl },
+      },
+      "/weapi/user/playlist": {
+        playlist: [
+          { id: 88, userId: 7, name: "红心" },
+          { id: 89, userId: 7, name: "自建" },
+          { id: 90, userId: 8, subscribed: true, name: "收藏" },
+        ],
+      },
+      "/weapi/v1/cloud/get": { data: [{ simpleSong: song }], size: 123, maxSize: 1024 },
+      "/weapi/cloud/del": {},
+      "/weapi/playlist/create": { id: 22 },
+      "/weapi/playlist/remove": { code: 403 },
+      "/weapi/song/like":
+        request.headers.cookie?.includes("MUSIC_U=fixture-only") &&
+        remote.searchParams.get("csrf_token") === "test" &&
+        {},
+      "/weapi/playlist/manipulate/tracks": params.has("params") && {},
       "/weapi/personalized/playlist": { result: [{ ...item, name: "歌单" }] },
       "/weapi/artist/top": { artists: song.ar },
       "/weapi/album/new": { albums: [item] },
@@ -180,6 +212,10 @@ const server = createServer(async (request, response) => {
     };
     if (!routes[remote.pathname]) response.writeHead(404).end();
     else response.end(JSON.stringify({ code: 200, ...(routes[remote.pathname] as object) }));
+  } else if (request.url === "/eapi/song/like/get") {
+    response.end(JSON.stringify({ code: 200, ids: [42] }));
+  } else if (request.url === "/eapi/playlist/update/name") {
+    response.end(JSON.stringify({ code: 200 }));
   } else if (request.url === "/eapi/v6/playlist/detail") {
     response.end(
       JSON.stringify({

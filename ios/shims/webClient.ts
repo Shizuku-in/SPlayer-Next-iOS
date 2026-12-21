@@ -3,16 +3,25 @@ import { weapi } from "@main/apis/netease/core/crypto";
 import type { RequestOptions } from "@main/apis/netease/core/request";
 import { fetchWithProxy } from "./platform";
 
-/** 只允许 NCM 网页会话向固定日志端点发送播放记录 */
+const mutations = new Set([
+  "/api/song/like",
+  "/api/playlist/manipulate/tracks",
+  "/api/album/sub",
+  "/api/album/unsub",
+  "/api/artist/sub",
+  "/api/artist/unsub",
+]);
+
+/** 仅向对应的固定 NCM 端点发送网页凭据，写操作不重试 */
 export async function requestWithWebClient(
   uri: string,
   data: Record<string, unknown>,
   options: RequestOptions,
 ) {
   const cookies = options.cookie;
+  const log = uri === "/api/feedback/weblog";
   if (
-    uri !== "/api/feedback/weblog" ||
-    options.domain !== WEB_LOG_DOMAIN ||
+    (log ? options.domain !== WEB_LOG_DOMAIN : !mutations.has(uri) || !!options.domain) ||
     typeof cookies !== "object" ||
     !cookies.MUSIC_U ||
     !cookies.__csrf
@@ -20,7 +29,10 @@ export async function requestWithWebClient(
     throw new Error("网页会话不可用");
   const csrf = cookies.__csrf;
   const response = await fetchWithProxy(
-    WEB_LOG_DOMAIN + "/weapi/feedback/weblog?csrf_token=" + encodeURIComponent(csrf),
+    (log ? WEB_LOG_DOMAIN : DOMAIN) +
+      uri.replace("/api/", "/weapi/") +
+      "?csrf_token=" +
+      encodeURIComponent(csrf),
     {
       method: "POST",
       signal: options.signal,
@@ -34,6 +46,6 @@ export async function requestWithWebClient(
       body: new URLSearchParams(weapi({ ...data, csrf_token: csrf })).toString(),
     },
   );
-  if (!response.ok) throw new Error("网页上报失败");
+  if (!response.ok) throw new Error("网页请求失败");
   return { status: response.status, body: await response.json(), cookie: [] };
 }

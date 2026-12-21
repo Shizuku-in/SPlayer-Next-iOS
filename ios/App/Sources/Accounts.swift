@@ -106,8 +106,8 @@ struct AccountSheet: View {
                     quality("蜂窝网络", $cellular)
                 }
                 Section("本地音乐") {
-                    if MusicDirectory.shared.descriptor["name"] != "" {
-                        Button("移除目录授权", role: .destructive) {
+                    if let folder = MusicDirectory.shared.descriptor["name"] as? String, !folder.isEmpty {
+                        Button("移除目录授权 · \(folder)", role: .destructive) {
                             MusicDirectory.shared.remove()
                             Player.shared.send("directory", MusicDirectory.shared.descriptor)
                             dismiss()

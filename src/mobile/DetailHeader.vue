@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { PLATFORM_SHORT_NAME } from "@shared/types/platform";
-import { search, home } from "@/i18n/locales/zh-CN.json";
+import { search, home, mobile } from "@/i18n/locales/zh-CN.json";
 import artistFallback from "@/assets/images/artist.jpg";
 import { useMobile } from "./store";
 
@@ -25,7 +25,11 @@ const kind = computed(() => m.target?.kind);
       <STag round size="small" type="default">
         {{
           m.target && kind
-            ? PLATFORM_SHORT_NAME[m.target.source] + " · " + search.tabs[`${kind}s`]
+            ? m.target.source === "local"
+              ? mobile.mine.device
+              : m.target.source === "streaming"
+                ? mobile.mine.server
+                : PLATFORM_SHORT_NAME[m.target.source] + " · " + search.tabs[`${kind}s`]
             : "NCM"
         }}
       </STag>

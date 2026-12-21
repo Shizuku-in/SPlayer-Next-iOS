@@ -1,4 +1,10 @@
-import type { DiscoveryKind, MobileCard, MobileTarget, SearchKind } from "@shared/types/mobile";
+import type {
+  DiscoveryKind,
+  MobilePage,
+  MobileCard,
+  MobileTarget,
+  SearchKind,
+} from "@shared/types/mobile";
 import type { Platform } from "@shared/types/platform";
 import type { Track } from "@shared/types/player";
 import type { NeteaseSong } from "@shared/types/platform/netease";
@@ -61,15 +67,16 @@ export interface Catalog {
   cards: MobileCard[];
   header?: MobileCard;
   total?: number;
+  profile?: MobilePage["profile"];
 }
 
-interface NcmItem {
+export interface NcmItem {
   id: number;
   name: string;
   picUrl?: string;
   coverImgUrl?: string;
   copywriter?: string;
-  creator?: { nickname?: string };
+  creator?: { nickname?: string; userId?: number };
   description?: string;
   briefDesc?: string;
   tracks?: NeteaseSong[];
@@ -91,7 +98,7 @@ interface OnlineResult {
 }
 
 /** 复用桌面端转换器，队列只保存重新取链与展示所需的小图和元数据 */
-function compact(tracks: Track[]) {
+export function compact(tracks: Track[]) {
   return tracks
     .filter((t) => t.id && t.id !== "undefined")
     .map((t): Track => ({
@@ -121,7 +128,7 @@ function cards(source: Platform, kind: DiscoveryKind, items: CoverItem[]): Mobil
 }
 
 /** NCM 推荐歌单与详情分别返回 picUrl 和 coverImgUrl */
-function ncmCards(kind: DiscoveryKind, items: NcmItem[] = []) {
+export function ncmCards(kind: DiscoveryKind, items: NcmItem[] = []) {
   return cards(
     "netease",
     kind,
@@ -253,7 +260,7 @@ export async function discover(signedIn: boolean, signal: AbortSignal) {
 }
 
 /** 详情有时只附上前几首歌曲，按 trackIds 原顺序补齐缺失项 */
-async function playlistSongs(list: NcmItem, signal: AbortSignal) {
+export async function playlistSongs(list: NcmItem, signal: AbortSignal) {
   const items = list.tracks ?? [];
   if (!list.trackIds?.length) return items;
   const ids = list.trackIds
@@ -294,6 +301,7 @@ export async function loadDetail(target: MobileTarget, signal: AbortSignal): Pro
       cards: ncmCards("album", more?.hotAlbums as NcmItem[]),
     };
   }
+  if (source !== "qqmusic" && source !== "kugou") throw new Error("无效的来源");
   const module =
     source === "qqmusic"
       ? { album: qmAlbum, artist: qmArtist, playlist: qmPlaylist }[kind]

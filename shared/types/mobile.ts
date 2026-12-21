@@ -6,7 +6,7 @@ export type MobileQuality = "sq" | "hq" | "lossless" | "hi-res";
 export type DiscoveryKind = "artist" | "album" | "playlist";
 export type SearchKind = "song" | DiscoveryKind;
 export interface MobileTarget {
-  source: Platform;
+  source: Platform | "local" | "streaming";
   kind: DiscoveryKind;
   id: string;
   title: string;
@@ -29,6 +29,8 @@ export type Collection =
   | "home"
   | "daily"
   | "detail"
+  | "personal"
+  | "stats"
   | "local"
   | "external"
   | "downloads"
@@ -47,6 +49,7 @@ export interface MobileTrack extends Pick<Track, "id" | "title" | "duration" | "
   thumbnail?: string;
   links?: MobileTarget[];
   favorite?: boolean;
+  plays?: number;
 }
 
 export interface MobileState {
@@ -71,6 +74,7 @@ export interface MobileState {
   signedIn: Record<Platform, boolean>;
   cellular: boolean;
   quality: MobileQuality;
+  folders?: { id: string; name: string }[];
   folder: string;
   folderRevision: number;
   transfer?: string;
@@ -93,9 +97,34 @@ export interface MobilePage {
   header?: MobileCard;
   home?: MobileHome;
   pending?: boolean;
+  profile?: { name: string; avatar?: string; used?: number; capacity?: number };
+  filter?: string;
+  stats?: { plays: number; duration: number; daily: Record<string, number> };
+}
+
+export type LibraryAction =
+  | "inspect"
+  | "create"
+  | "rename"
+  | "delete"
+  | "add"
+  | "removeSong"
+  | "deleteCloud"
+  | "likeSong"
+  | "unlikeSong"
+  | "subscribe"
+  | "unsubscribe"
+  | "clearHistory";
+export interface LibraryOptions {
+  owned?: boolean;
+  removable?: boolean;
+  subscribed?: boolean;
+  liked?: boolean;
+  playlists?: { id: string; title: string }[];
 }
 
 export type MobileEvent =
+  | { type: "managed"; request: string; error?: string; options?: LibraryOptions }
   | MobileState
   | MobilePage
   | { type: "notice"; message: string }
@@ -130,6 +159,7 @@ export type MobileCommand =
       query: string;
       revision?: number;
       category?: SearchKind;
+      filter?: string;
       target?: MobileTarget;
       restore?: number;
     }
@@ -141,4 +171,15 @@ export type MobileCommand =
       name?: string;
       view: Collection;
     }
+  | {
+      type: "manage";
+      request: string;
+      action: LibraryAction;
+      view: Collection;
+      revision: number;
+      accountRevision: number;
+      row?: number;
+      value?: string;
+    }
+  | { type: "activateFolder"; id: string }
   | { type: "collect"; name: string };

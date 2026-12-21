@@ -105,7 +105,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         if type == "snapshot" && page == nil { page = session }
         guard page == session else { return }
         let player = Player.shared
-        let views = ["home", "daily", "detail", "local", "external", "downloads", "streaming", "netease", "qqmusic", "kugou", "favorites", "history", "playlist", "queue"]
+        let views = ["home", "daily", "detail", "local", "personal", "stats", "external", "downloads", "streaming", "netease", "qqmusic", "kugou", "favorites", "history", "playlist", "queue"]
         var args: [String: Any] = [:]
         switch type {
         case "snapshot", "play", "pause", "previous", "next", "favorite", "cancelDownload", "clearCache": break
@@ -124,6 +124,22 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         case "collect":
             guard let name = body["name"] as? String, !name.isEmpty, name.count <= 50 else { return }
             args["name"] = name
+        case "activateFolder":
+            guard let id = body["id"] as? String, UUID(uuidString: id) != nil else { return }
+            MusicDirectory.shared.activate(id)
+            player.send("directory", MusicDirectory.shared.descriptor)
+            return
+        case "manage":
+            guard let view = body["view"] as? String, views.contains(view),
+                  let request = body["request"] as? String, request.hasPrefix(session + ":"), request.count < 80,
+                  let revision = body["revision"] as? Int, revision >= 0,
+                  let account = body["accountRevision"] as? Int, account >= 0,
+                  let action = body["action"] as? String,
+                  ["inspect", "create", "rename", "delete", "add", "removeSong", "likeSong",
+                   "unlikeSong", "subscribe", "unsubscribe", "clearHistory", "deleteCloud"].contains(action) else { return }
+            args = ["view": view, "revision": revision, "accountRevision": account, "action": action, "request": request]
+            if let value = body["value"] as? String, value.count <= 50 { args["value"] = value }
+            if let row = body["row"] as? Int, row >= 0 { args["row"] = row }
         case "browse":
             guard let view = body["view"] as? String, views.contains(view),
                   let request = body["request"] as? String, request.hasPrefix(session + ":"), request.count < 80,
@@ -131,6 +147,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
                   let query = body["query"] as? String, query.count <= 160 else { return }
             args = ["view": view, "request": request, "offset": offset, "query": query]
             if let revision = body["revision"] as? Int { args["revision"] = revision }
+            if let filter = body["filter"] as? String, filter.count <= 120 { args["filter"] = filter }
             if let restore = body["restore"] as? Int { args["restore"] = restore }
             if let category = body["category"] as? String,
                ["song", "album", "artist", "playlist"].contains(category) {
@@ -138,7 +155,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             }
             if view == "detail" {
                 guard let target = body["target"] as? [String: Any],
-                      let source = target["source"] as? String, ["netease", "qqmusic", "kugou"].contains(source),
+                      let source = target["source"] as? String, ["netease", "qqmusic", "kugou", "local", "streaming"].contains(source),
                       let kind = target["kind"] as? String, ["artist", "album", "playlist"].contains(kind),
                       let id = target["id"] as? String, !id.isEmpty, id.count <= 100,
                       let title = target["title"] as? String else { return }

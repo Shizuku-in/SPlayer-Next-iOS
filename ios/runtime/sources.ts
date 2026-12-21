@@ -1,5 +1,5 @@
 import { isPlatform } from "@shared/types/platform";
-import type { Track } from "@shared/types/player";
+import type { Track, Artist, Album, Playlist } from "@shared/types/player";
 import type { StreamingRuntimeConfig } from "@shared/types/streaming";
 import { cookieToJson } from "@main/apis/netease/core/cookie";
 import { createRequest } from "@main/apis/netease/core/request";
@@ -18,7 +18,7 @@ import { streamPages } from "@main/services/streaming/pagination";
 import { resetQQMusicSession } from "@main/apis/qqmusic/core/request";
 import { loadSessions } from "../shims/sessions";
 import { onlineLyrics, onlineUrl } from "./online";
-import type { MobileQuality } from "@shared/types/mobile";
+import type { MobileQuality, MobileCard } from "@shared/types/mobile";
 
 export * as scrobble from "@main/services/neteaseScrobble";
 import { call, host } from "./host";
@@ -92,10 +92,11 @@ export async function ncm(
   signal: AbortSignal,
 ) {
   const cookie = { os: "iphone", ...cookieToJson(accounts.cookie) };
-  const res = await module(query, (uri, data, options) =>
+  const res = await module({ ...query, cookie }, (uri, data, options) =>
     createRequest(uri, data, { ...options, cookie, signal, retry: false }),
   );
   signal.throwIfAborted();
+  if (Number(res.body.code) !== 200) throw new Error("NCM 请求失败");
   return res.body;
 }
 
@@ -275,12 +276,7 @@ export async function fetchCover(track: Track, signal: AbortSignal, list = false
     return call<string>("artwork", { path: track.path, folder: folderId(track) }, signal);
   let url = track.cover;
   if (track.source === "streaming") {
-    const { adapter, config } = await streaming(signal, track);
-    if (!url) return;
-    const params = new URL(url).searchParams;
-    const id = params.get("coverId");
-    if (!id || params.get("serverId") !== config.id) return;
-    url = await adapter.getCoverUrl(config, id, 300, params.get("tag") ?? undefined);
+    return url ? serverCover(url, signal, track) : undefined;
   } else if (track.source === "netease") {
     if (!url && !list) {
       const body = await ncm(detail, { ids: track.id }, signal);
@@ -290,5 +286,65 @@ export async function fetchCover(track: Track, signal: AbortSignal, list = false
     url = url.replace(/^http:/, "https:").split("?")[0] + "?param=300y300";
   }
   if (!url && track.source !== "local") return;
-  return call<string>("artwork", { url, streaming: track.source === "streaming" }, signal);
+  return call<string>("artwork", { url }, signal);
+}
+
+/** 服务器分类直接通过协议适配器读取，空页确认专辑同步结束 */
+export async function serverGroups(kind: "artist" | "album" | "playlist", signal: AbortSignal) {
+  const { adapter, config } = await streaming(signal);
+  const items: (Artist & Album & Playlist)[] = [];
+  try {
+    if (kind === "album") {
+      for await (const page of streamPages(
+        (p) => adapter.listAlbums(config, p),
+        (a) => a.id,
+        signal,
+      ))
+        items.push(...page);
+    } else
+      items.push(
+        ...(await (kind === "artist"
+          ? adapter.listArtists(config)
+          : adapter.listPlaylists(config))),
+      );
+    return items
+      .filter((item) => item.id && item.name)
+      .map((item) => ({
+        card: {
+          source: "streaming" as const,
+          kind,
+          id: item.id!,
+          title: item.name,
+          subtitle: item.artist,
+          cover: item.cover ?? item.avatar,
+          trackCount: item.trackCount ?? 0,
+        },
+      }));
+  } catch (e) {
+    if (isStreamingAuthError(e)) invalidateStreamingSession(config.id);
+    throw e;
+  }
+}
+
+/** 仅使用核心分类快照中的服务器资源 ID */
+export async function serverSongs(card: MobileCard, signal: AbortSignal) {
+  const { adapter, config } = await streaming(signal);
+  try {
+    if (card.kind === "album") return await adapter.getAlbumSongs(config, card.id);
+    if (card.kind === "artist") return await adapter.getArtistSongs(config, card.id);
+    return await adapter.getPlaylistSongs(config, card.id);
+  } catch (e) {
+    if (isStreamingAuthError(e)) invalidateStreamingSession(config.id);
+    throw e;
+  }
+}
+
+/** 分类和曲目共用封面代理，真实鉴权地址不进入页面 */
+export async function serverCover(cover: string, signal: AbortSignal, track?: Track) {
+  const { adapter, config } = await streaming(signal, track);
+  const params = new URL(cover).searchParams;
+  const id = params.get("coverId");
+  if (!id || params.get("serverId") !== config.id) return;
+  const url = await adapter.getCoverUrl(config, id, 300, params.get("tag") ?? undefined);
+  return call<string>("artwork", { url, streaming: true }, signal);
 }

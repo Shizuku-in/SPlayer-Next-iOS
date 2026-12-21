@@ -7,9 +7,19 @@ import type {
   MobileCard,
   MobileTarget,
   MobileHome,
+  MobileEvent,
 } from "@shared/types/mobile";
 import { call, host } from "./host";
-import { accountStatus, syncServer } from "./sources";
+import { localGroups, type Group } from "./groups";
+import { personal, manageOnline } from "./personal";
+import {
+  accountStatus,
+  syncServer,
+  serverGroups,
+  serverSongs,
+  serverCover,
+  fetchCover,
+} from "./sources";
 import { isPlatform } from "@shared/types/platform";
 import { dailySongs, discover, loadDetail, pageSize, searchCatalog, type Catalog } from "./catalog";
 
@@ -21,6 +31,12 @@ interface Result extends Catalog {
   search?: Pick<Browse, "category" | "query">;
   home?: Omit<MobileHome, "recent">;
   recent?: Track[];
+  groups?: Group[];
+  query?: string;
+  stats?: MobilePage["stats"];
+  unfiltered?: Track[];
+  filter?: string;
+  plays?: number[];
 }
 
 export type Entry = PlaybackQueueItem & { entryId: string };
@@ -28,7 +44,15 @@ type Browse = Extract<MobileCommand, { type: "browse" }>;
 
 /** 从内部固定键恢复检查点，业务数据仅通过绑定参数写入 */
 export function restore<T>(
-  key: "downloads" | "queue" | "progress" | "favorites" | "playlists" | "history",
+  key:
+    | "downloads"
+    | "queue"
+    | "progress"
+    | "favorites"
+    | "playlists"
+    | "history"
+    | "ranking"
+    | "listening",
   fallback: T,
 ): T {
   const row = JSON.parse(host.sql("SELECT value FROM ios_state WHERE key='" + key + "'"))[0];
@@ -80,15 +104,47 @@ export class Library {
   favorites = restore<Track[]>("favorites", []);
   playlists = new Map(restore<[string, Track[]][]>("playlists", []));
   history = restore<Track[]>("history", []);
-  private query?: AbortController;
   private revision = 0;
   private result?: Result;
   private previous = new Map<number, Result>();
+  private query?: AbortController;
+  private changing?: AbortController;
+  private listening = restore("listening", {
+    plays: 0,
+    duration: 0,
+    daily: {} as Record<string, number>,
+  });
+  private ranking = restore<{ track: Track; count: number }[]>("ranking", []);
+  private started?: number;
+
+  /** 用播放状态之间的实际时间统计，拖动进度条不会增加听歌时长 */
+  tick(playing: boolean) {
+    const now = host.now();
+    if (this.started !== undefined) {
+      this.listening.duration += Math.max(0, now - this.started);
+      host.save("listening", JSON.stringify(this.listening));
+    }
+    this.started = playing ? now : undefined;
+  }
 
   /** 同一轮播放只在第一次成功出声时调用 */
   played(track: Track) {
     this.history = [track, ...this.history.filter((t) => !sameTrack(t, track))].slice(0, 100);
     host.save("history", JSON.stringify(this.history));
+    this.listening.plays++;
+    const now = new Date();
+    const day = [now.getFullYear(), now.getMonth() + 1, now.getDate()].join("-");
+    const daily = this.listening.daily;
+    daily[day] = (daily[day] ?? 0) + 1;
+    const keys = Object.keys(daily);
+    if (keys.length > 90) delete daily[keys[0]];
+    host.save("listening", JSON.stringify(this.listening));
+    const prior = this.ranking.find((item) => sameTrack(item.track, track));
+    this.ranking = [
+      { track, count: (prior?.count ?? 0) + 1 },
+      ...this.ranking.filter((item) => item !== prior),
+    ].slice(0, 500);
+    host.save("ranking", JSON.stringify(this.ranking));
   }
 
   /** 收藏和自建歌单使用与队列一致的稳定身份 */
@@ -111,9 +167,19 @@ export class Library {
     this.query = undefined;
   }
 
+  /** 授权变更后禁止从历史分类继续引用旧文件 */
+  invalidateFolders() {
+    for (const [key, item] of this.previous)
+      if (item.view === "external" || item.header?.source === "local") this.previous.delete(key);
+    if (this.result?.view === "external" || this.result?.header?.source === "local")
+      this.result = undefined;
+  }
+
   /** 登录或页面会话变更后不再接受旧列表的选择 */
   invalidate() {
     this.cancel();
+    this.changing?.abort();
+    this.changing = undefined;
     this.previous.clear();
     this.result = undefined;
   }
@@ -121,11 +187,19 @@ export class Library {
   /** 只保留最近五个在线页面，避免返回时重新请求多页搜索结果 */
   private install(result: Result) {
     const old = this.result;
+    // 仅保留进入详情的那一份分类，切换分类不叠加整库引用
+    if (result.groups) {
+      for (const [key, item] of this.previous) if (item.groups) this.previous.delete(key);
+    }
     if (
       old &&
       old.revision !== result.revision &&
-      (isPlatform(old.view) || old.view === "detail" || old.view === "home") &&
-      old.tracks.length + old.cards.length <= 1200
+      (isPlatform(old.view) ||
+        old.view === "detail" ||
+        old.view === "home" ||
+        (old.groups && result.view === "detail") ||
+        (old.view === "personal" && result.view === "detail")) &&
+      (old.groups || (old.unfiltered ?? old.tracks).length + old.cards.length <= 1200)
     ) {
       this.previous.set(old.revision, old);
       if (this.previous.size > 5) this.previous.delete(this.previous.keys().next().value!);
@@ -199,6 +273,7 @@ export class Library {
     const { tracks, revision, home, recent, header, cards } = result;
     const row = (t: Track, i: number): MobileTrack => ({
       ...summary(t),
+      plays: result.plays?.[i],
       favorite: this.favorites.some((item) => sameTrack(item, t)),
       thumbnail:
         (t.source === "streaming" ? "streaming-cover" : "cache") +
@@ -211,13 +286,23 @@ export class Library {
     });
     const card = (item: MobileCard, index: number): MobileCard => ({
       ...item,
-      cover: item.cover ? "cache://list/cards/" + revision + "/" + index : undefined,
+      id: index && result.groups ? revision + "_" + index : item.id,
+      cover:
+        item.cover || item.source === "local"
+          ? "cache://list/cards/" + revision + "/" + index
+          : undefined,
     });
-    const searchCards = isPlatform(view) && cmd.category && cmd.category !== "song";
+    const searchCards =
+      (isPlatform(view) && cmd.category && cmd.category !== "song") ||
+      (view !== "detail" && !home && !!cards.length);
+    const cardEnd =
+      searchCards && !isPlatform(view)
+        ? Math.min(cards.length, Math.max(result.shown, offset + 60))
+        : cards.length;
     const end = isPlatform(view)
       ? tracks.length
       : Math.min(tracks.length, Math.max(result.shown, offset + 80));
-    result.shown = searchCards ? cards.length : end;
+    result.shown = searchCards ? cardEnd : end;
     const page: MobilePage = {
       type: "page",
       view,
@@ -225,9 +310,15 @@ export class Library {
       revision,
       offset,
       pending,
+      stats: result.stats,
+      filter: result.filter,
+      profile: result.profile && {
+        ...result.profile,
+        avatar: result.profile.avatar ? "cache://list/cards/" + revision + "/0" : undefined,
+      },
       tracks: tracks.slice(offset, end).map((t, i) => row(t, offset + i)),
       cards: cards
-        .slice(searchCards ? offset : 0)
+        .slice(searchCards ? offset : 0, cardEnd)
         .map((item, i) => card(item, i + 1 + (searchCards ? offset : 0))),
       header: header && card(header, 0),
       total: result.total ?? (searchCards ? cards.length : tracks.length),
@@ -243,7 +334,11 @@ export class Library {
     const { view, query, offset, request } = cmd;
     const signal = AbortSignal.any([
       controller.signal,
-      AbortSignal.timeout(view === "streaming" ? 120000 : 20000),
+      AbortSignal.timeout(
+        view === "streaming" || view === "personal" || cmd.target?.source === "streaming"
+          ? 120000
+          : 20000,
+      ),
     ]);
     try {
       if (view === "queue") {
@@ -301,7 +396,7 @@ export class Library {
       )
         throw new Error();
       if (offset && !isPlatform(view)) return this.publish(cmd, active!);
-      let data: Catalog = { tracks: [], cards: [] };
+      let data: Omit<Result, "view" | "revision" | "next" | "shown"> = { tracks: [], cards: [] };
       if (isPlatform(view)) {
         const from = offset ? active!.next : 0;
         data = await searchCatalog(view, query, cmd.category ?? "song", from, signal);
@@ -329,7 +424,21 @@ export class Library {
         switch (view) {
           case "detail":
             if (!cmd.target) throw new Error();
-            data = await loadDetail(cmd.target, signal);
+            if (cmd.target.source === "local" || cmd.target.source === "streaming") {
+              const [rev, index] = cmd.target.id.split("_").map(Number);
+              const parent = active?.revision === rev ? active : this.previous.get(rev);
+              const group = parent?.groups?.[index - 1];
+              if (
+                !parent ||
+                index > parent.shown ||
+                !group ||
+                group.card.source !== cmd.target.source ||
+                group.card.kind !== cmd.target.kind
+              )
+                throw new Error();
+              data.tracks = group.tracks ?? (await serverSongs(group.card, signal));
+              data.header = { ...group.card, id: cmd.target.id, trackCount: data.tracks.length };
+            } else data = await loadDetail(cmd.target, signal);
             break;
           case "daily":
             data.tracks =
@@ -338,16 +447,54 @@ export class Library {
           case "downloads":
             data.tracks = downloads();
             break;
+          case "personal":
+            if (!accountStatus().signedIn.netease) break;
+            if (query === "cloud") {
+              const filter = cmd.filter?.trim() ?? "";
+              const reuse =
+                active?.unfiltered && active.revision === cmd.revision && active.filter !== filter;
+              const snapshot = reuse
+                ? { tracks: active.unfiltered!, profile: active.profile }
+                : await personal(query, signal);
+              const text = filter.toLowerCase();
+              data.profile = snapshot.profile;
+              data.unfiltered = snapshot.tracks;
+              data.filter = filter;
+              data.tracks = text
+                ? snapshot.tracks.filter((t) =>
+                    [t.title, t.album?.name, ...t.artists.map((a) => a.name)].some((name) =>
+                      name?.toLowerCase().includes(text),
+                    ),
+                  )
+                : snapshot.tracks;
+            } else data = await personal(query, signal);
+            break;
+          case "stats": {
+            this.tick(this.started !== undefined);
+            const ranked = [...this.ranking].sort((a, b) => b.count - a.count);
+            data.tracks = ranked.map((item) => item.track);
+            data.plays = ranked.map((item) => item.count);
+            data.stats = this.listening;
+            break;
+          }
           case "external":
-            data.tracks = this.folder.id
-              ? await call<Track[]>("scan", { folder: this.folder.id }, signal)
-              : [];
+          case "local": {
+            if (view === "external" && !this.folder.id) break;
+            const tracks = await call<Track[]>(
+              "scan",
+              view === "external" ? { folder: this.folder.id } : null,
+              signal,
+            );
+            if (query === "album" || query === "artist" || query === "folder")
+              data.groups = localGroups(tracks, query);
+            else data.tracks = tracks;
             break;
-          case "local":
-            data.tracks = await call<Track[]>("scan", null, signal);
-            break;
+          }
           case "streaming":
-            data.tracks = accountStatus().server ? await syncServer(signal) : [];
+            if (!accountStatus().server) break;
+            if (query === "artist" || query === "album" || query === "playlist")
+              data.groups = await serverGroups(query, signal);
+            else data.tracks = await syncServer(signal);
             break;
           case "favorites":
             data.tracks = this.favorites;
@@ -360,7 +507,8 @@ export class Library {
             break;
         }
         signal.throwIfAborted();
-        this.install({ ...data, view, revision: ++this.revision, shown: 0, next: 0 });
+        if (data.groups) data.cards = data.groups.map((g) => g.card);
+        this.install({ ...data, query, view, revision: ++this.revision, shown: 0, next: 0 });
       }
       this.publish(cmd, this.result!);
     } catch {
@@ -371,23 +519,117 @@ export class Library {
             request,
             message: signal.aborted
               ? "请求超时"
-              : view === "daily"
-                ? "无法读取每日推荐，请检查 NCM 登录状态"
-                : view === "external"
-                  ? "目录不可用，请重新授权"
-                  : view === "streaming"
-                    ? "无法读取曲库，请检查账号、地址和局域网权限"
-                    : "读取失败，请刷新重试",
+              : view === "personal"
+                ? "无法读取个人音乐，请检查 NCM 登录状态"
+                : view === "daily"
+                  ? "无法读取每日推荐，请检查 NCM 登录状态"
+                  : view === "external"
+                    ? "目录不可用，请重新授权"
+                    : view === "streaming"
+                      ? "无法读取曲库，请检查账号、地址和局域网权限"
+                      : "读取失败，请刷新重试",
           }),
         );
     }
   }
 
+  /** 修改只接受当前快照，成功后清除返回栈中可能失效的个人数据 */
+  async manage(
+    cmd: Extract<MobileCommand, { type: "manage" }>,
+    queue: Entry[],
+    queueRevision: number,
+  ) {
+    const { request, action, view, revision, row } = cmd;
+    const value = cmd.value?.trim() ?? "";
+    const reply: Extract<MobileEvent, { type: "managed" }> = { type: "managed", request };
+    const controller = new AbortController();
+    try {
+      const data = this.result;
+      if (
+        this.changing ||
+        cmd.accountRevision !== accountStatus().accountRevision ||
+        (view === "queue"
+          ? revision !== queueRevision
+          : !data || view !== data.view || revision !== data.revision)
+      )
+        throw new Error();
+      this.changing = controller;
+      const song =
+        row === undefined
+          ? undefined
+          : view === "queue"
+            ? queue[row]?.track
+            : this.selection(view, revision, row)?.list[row];
+      if (row !== undefined && !song) throw new Error();
+      if (action === "deleteCloud" && (view !== "personal" || data?.query !== "cloud" || !song))
+        throw new Error();
+      if (action === "clearHistory" && view === "history") {
+        this.history = [];
+        host.save("history", "[]");
+      } else if (
+        (view === "playlist" || (view === "local" && action === "create")) &&
+        ["create", "rename", "delete", "removeSong"].includes(action)
+      ) {
+        const key = data!.query ?? "";
+        const tracks = this.playlists.get(key);
+        if (action === "create" || action === "rename") {
+          if (!value || this.playlists.has(value)) throw new Error();
+          if (action === "rename") {
+            if (!tracks) throw new Error();
+            this.playlists.delete(key);
+          }
+          this.playlists.set(value, action === "rename" ? tracks! : []);
+        } else if (view === "playlist" && tracks) {
+          if (action === "delete") this.playlists.delete(key);
+          else if (song)
+            this.playlists.set(
+              key,
+              tracks.filter((t) => !sameTrack(t, song)),
+            );
+          else throw new Error();
+        } else throw new Error();
+        host.save("playlists", JSON.stringify([...this.playlists]));
+      } else {
+        if (!accountStatus().signedIn.netease || (action === "create" && view !== "personal"))
+          throw new Error();
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]);
+        reply.options = await manageOnline(
+          action,
+          value,
+          song,
+          view === "detail" ? data?.header : undefined,
+          signal,
+        );
+        signal.throwIfAborted();
+      }
+      if (action !== "inspect") {
+        for (const [key, item] of this.previous)
+          if (item.view === "personal" || item.header?.source === "netease" || item.home)
+            this.previous.delete(key);
+      }
+    } catch {
+      reply.error = "操作失败，请检查名称、登录状态和权限后刷新";
+    } finally {
+      if (this.changing === controller) this.changing = undefined;
+      host.notify(JSON.stringify(reply));
+    }
+  }
+
   /** 只给当前页面已经发布的卡片取图 */
-  cardCover(revision: number, index: number) {
+  async cardCover(revision: number, index: number, signal: AbortSignal) {
     const data = this.result;
     if (!data || data.revision !== revision) return;
-    return (index === 0 ? data.header : data.cards[index - 1])?.cover;
+    if (data.groups && index > data.shown) return;
+    const card = index === 0 ? data.header : data.cards[index - 1];
+    if (card?.source === "local") {
+      const track = index === 0 ? data.tracks[0] : data.groups?.[index - 1]?.tracks?.[0];
+      if (track) return fetchCover(track, signal, true);
+      return;
+    }
+    const url = card?.cover ?? (index === 0 ? data.profile?.avatar : undefined);
+    if (!url) return;
+    if (card?.source === "streaming") return serverCover(url, signal);
+    return call<string>("artwork", { url }, signal);
   }
 
   /** 页面只能选取已发布的版本，不能直接指定待播放资源 */

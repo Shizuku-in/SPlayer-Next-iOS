@@ -235,10 +235,10 @@ final class Player: ObservableObject {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = lockInfo
         case "error":
             if !ready { message = event["message"] as? String ?? "核心初始化失败" }
-        case "page", "lyric", "notice": break
+        case "page", "lyric", "notice", "managed": break
         default: return
         }
-        guard active || type == "page" || type == "error" else { return }
+        guard active || type == "page" || type == "managed" || type == "error" else { return }
         if type != "artwork" { bridge?.deliver(event) }
         if (type == "artwork" || type == "state"), let currentID {
             bridge?.deliverCover(artwork, entryID: currentID)

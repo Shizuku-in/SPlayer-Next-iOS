@@ -46,7 +46,7 @@ type Command =
   | { type: "resume"; allowed: boolean }
   | { type: "plugin"; id: string }
   | { type: "network"; cellular: boolean }
-  | { type: "directory"; id: string; name: string }
+  | { type: "directory"; id: string; name: string; folders?: MobileState["folders"] }
   | { type: "configure"; accounts: Accounts };
 type Edit = Extract<MobileCommand, { index: number }>;
 interface Prepared {
@@ -69,6 +69,7 @@ function entry(track: Track, originId: string): Entry {
 export class PlaybackController {
   private offline = new Offline();
   private folderRevision = 0;
+  private folders: MobileState["folders"];
   private library = new Library();
   private thumbnails = new Map<string, AbortController>();
   private queue = restore<StoredQueue>("queue", {
@@ -126,6 +127,7 @@ export class PlaybackController {
         speed: this.speed,
       }),
     );
+    this.library.tick(this.status.playing);
     this.lastSave = host.now();
   }
 
@@ -153,6 +155,7 @@ export class PlaybackController {
       favorite: this.library.favorites.some((t) => sameTrack(t, e?.track)),
       playlists: [...this.library.playlists.keys()],
       folder: this.library.folder.name,
+      folders: this.folders,
       folderRevision: this.folderRevision,
       ...this.offline.status(e?.track),
       ...accountStatus(),
@@ -229,6 +232,7 @@ export class PlaybackController {
 
   /** 终止与当前目标冲突的任务，迟到事件不得覆盖新曲 */
   private reset(sameRound = false) {
+    this.library.tick(false);
     this.epoch++;
     this.active.abort();
     this.active = new AbortController();
@@ -499,17 +503,17 @@ export class PlaybackController {
         const { view, index, revision, request } = cmd;
         const controller = new AbortController();
         this.thumbnails.set(request, controller);
-        const url = view === "cards" && this.library.cardCover(revision, index);
         const row = view !== "cards" && this.library.selection(view, revision, index);
         const track =
           view === "queue" && revision === this.queue.revision
             ? this.queue.entries[index]?.track
             : row && row.list[row.index];
-        const result = url
-          ? call<string>("artwork", { url }, controller.signal)
-          : track
-            ? fetchCover(track, controller.signal, true)
-            : Promise.resolve(undefined);
+        const result =
+          view === "cards"
+            ? this.library.cardCover(revision, index, controller.signal)
+            : track
+              ? fetchCover(track, controller.signal, true)
+              : Promise.resolve(undefined);
         void result
           .catch(() => undefined)
           .then((data) => {
@@ -524,12 +528,15 @@ export class PlaybackController {
         return;
       case "directory":
         this.folderRevision++;
+        this.folders = cmd.folders;
+        this.library.invalidateFolders();
         this.library.folder = { id: cmd.id, name: cmd.name };
         this.discard();
         if (
           this.current &&
           folderId(this.current.track) &&
-          folderId(this.current.track) !== cmd.id
+          folderId(this.current.track) !== cmd.id &&
+          !cmd.folders?.some((folder) => folder.id === folderId(this.current!.track))
         ) {
           this.reset();
           this.intent = false;
@@ -589,6 +596,10 @@ export class PlaybackController {
         return this.library.invalidate();
       case "checkpoint":
         return this.checkpoint();
+      case "manage":
+        return void this.library
+          .manage(cmd, this.queue.entries, this.queue.revision)
+          .then(() => this.publish());
       case "browse":
         return void this.library.browse(cmd, this.queue.entries, this.queue.revision, () =>
           this.offline.list(),

@@ -15,6 +15,9 @@ import type {
   MobileTrack,
   MobileCard,
   MobileHome,
+  LibraryAction,
+  LibraryOptions,
+  MobilePage,
   MobileTarget,
   SearchKind,
 } from "@shared/types/mobile";
@@ -53,10 +56,13 @@ export const useMobile = defineStore("mobile", () => {
   const target = shallowRef<MobileTarget>();
   const header = shallowRef<MobileCard>();
   const category = ref<SearchKind>("song");
+  const profile = shallowRef<MobilePage["profile"]>();
+  const stats = shallowRef<MobilePage["stats"]>();
   const home = shallowRef<MobileHome>();
   const cards = shallowRef<MobileCard[]>([]);
   const tracks = shallowRef<MobileTrack[]>([]);
   const query = ref("");
+  const filter = ref("");
   const total = ref(0);
   const position = ref(0);
   const busy = ref(false);
@@ -79,9 +85,11 @@ export const useMobile = defineStore("mobile", () => {
     more = false,
     link = target.value,
     restore?: number,
+    text = filter.value,
   ) {
     view.value = collection;
     query.value = keyword;
+    filter.value = collection === "personal" && keyword === "cloud" ? text : "";
     target.value = collection === "detail" ? link : undefined;
     error.value = "";
     loadError.value = "";
@@ -90,6 +98,8 @@ export const useMobile = defineStore("mobile", () => {
       cards.value = [];
       header.value = undefined;
       home.value = undefined;
+      stats.value = undefined;
+      if (collection !== "personal") profile.value = undefined;
       total.value = 0;
     }
     busy.value = true;
@@ -98,6 +108,7 @@ export const useMobile = defineStore("mobile", () => {
       type: "browse",
       view: collection,
       query: keyword,
+      ...(filter.value ? { filter: filter.value } : {}),
       request,
       offset: more
         ? collection === "detail" || tracks.value.length
@@ -120,6 +131,27 @@ export const useMobile = defineStore("mobile", () => {
     }, 4500);
   }
 
+  let change: { request: string; finish: (result?: LibraryOptions) => void } | undefined;
+  /** 一次只处理一个资料库操作，等待核心确认后才更新列表 */
+  async function manage(action: LibraryAction, row?: number, value?: string) {
+    if (change || !state.value) return;
+    const id = api.request(++next);
+    const accountRevision = state.value.accountRevision;
+    return new Promise<LibraryOptions | undefined>((finish) => {
+      change = { request: id, finish };
+      send({
+        type: "manage",
+        request: id,
+        action,
+        view: view.value,
+        revision: revision.value,
+        accountRevision,
+        ...(row === undefined ? {} : { row }),
+        ...(value ? { value } : {}),
+      });
+    });
+  }
+
   /** 进度按播放代次过滤，重连使用最新快照重锚插值 */
   function receive(event: MobileEvent) {
     switch (event.type) {
@@ -139,6 +171,7 @@ export const useMobile = defineStore("mobile", () => {
               : row,
           );
         }
+        if (old && old.accountRevision !== event.accountRevision) profile.value = undefined;
         state.value = event;
         if (!event.current) player.value = false;
         setPlaying(event.playing);
@@ -155,6 +188,14 @@ export const useMobile = defineStore("mobile", () => {
         )
           browse();
         if (event.error && event.error !== old?.error) notice(event.error);
+        return;
+      }
+      case "managed": {
+        if (event.request !== change?.request) return;
+        const current = change;
+        change = undefined;
+        if (event.error) notice(event.error);
+        current.finish(event.error ? undefined : (event.options ?? {}));
         return;
       }
       case "position":
@@ -174,6 +215,9 @@ export const useMobile = defineStore("mobile", () => {
         tracks.value = event.offset ? [...tracks.value, ...event.tracks] : event.tracks;
         header.value = event.header;
         home.value = event.home;
+        stats.value = event.stats;
+        filter.value = event.filter ?? "";
+        profile.value = event.profile;
         cards.value =
           event.offset && view.value !== "detail"
             ? [...cards.value, ...(event.cards ?? [])]
@@ -248,6 +292,9 @@ export const useMobile = defineStore("mobile", () => {
 
   return {
     state,
+    profile,
+    stats,
+    manage,
     category,
     target,
     revision,
@@ -258,6 +305,7 @@ export const useMobile = defineStore("mobile", () => {
     query,
     tracks,
     total,
+    filter,
     current,
     position,
     cover,

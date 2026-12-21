@@ -159,6 +159,14 @@ export const discover = async () => ({
 /** 预览详情保留歌手、专辑与歌曲之间的真实关联 */
 export async function loadDetail(target: MobileTarget) {
   const { source, kind, id, title } = target;
+  if (source === "local" || source === "streaming") throw new Error();
+  const list = kind === "playlist" && source === "netease" && myLists.get(id);
+  if (list)
+    return {
+      tracks: list.songs,
+      header: { ...list.card, trackCount: list.songs.length },
+      cards: [],
+    };
   const item = covers(source, kind).find((c) => c.id === id)!;
   const songs = tracks.filter((t) =>
     kind === "artist"
@@ -186,3 +194,92 @@ const noop = () => {};
 export const setNetwork = noop;
 export const setPlugin = noop;
 export const scrobble = { onTrackLoaded: noop, onStopped: noop, onState: noop };
+
+const myLists = new Map<string, { card: MobileCard; songs: Track[] }>();
+let nextList = 100;
+for (const item of covers("netease", "playlist").slice(1, 3)) {
+  myLists.set(item.id, { card: item, songs: tracks.slice(1, 4).map((t) => online(t, "netease")) });
+}
+let cloudTracks = tracks.slice(1, 6);
+const hearts = new Set(["1", "2", "5"]);
+const saved = new Set(["album1", "artist2", "playlist4"]);
+
+/** 用当前页面内存模拟个人资料和写入，刷新预览即可复原 */
+export async function personal(section: string) {
+  const profile = {
+    name: "聆听者",
+    avatar: "preview",
+    ...(section === "cloud" ? { used: 10737418240, capacity: 68719476736 } : {}),
+  };
+  const kind = section === "artist" || section === "album" ? section : "playlist";
+  const cards =
+    section === "created"
+      ? [...myLists.values()].map(({ card, songs }) => ({ ...card, trackCount: songs.length }))
+      : ["artist", "album", "saved"].includes(section)
+        ? covers("netease", kind).filter((c) => saved.has(kind + c.id))
+        : [];
+  const songs =
+    section === "liked"
+      ? tracks.filter((t) => hearts.has(t.id))
+      : section === "cloud"
+        ? cloudTracks
+        : [];
+  return { profile, cards, tracks: songs.map((t) => online(t, "netease")) };
+}
+
+/** 预览同样核对歌单和操作目标 */
+export async function manageOnline(
+  action: string,
+  value: string,
+  song?: Track,
+  header?: MobileCard,
+) {
+  const id = header?.id ?? "";
+  const list = header?.kind === "playlist" ? myLists.get(id) : undefined;
+  const key = header?.kind + id;
+  if (action === "inspect")
+    return song
+      ? {
+          liked: hearts.has(song.id),
+          removable: !!list,
+          playlists: [...myLists.values()].map(({ card }) => card),
+        }
+      : { owned: !!list, subscribed: saved.has(key) };
+  if (action === "deleteCloud" && song) cloudTracks = cloudTracks.filter((t) => t.id !== song.id);
+  else if (action === "create") {
+    const id = String(++nextList);
+    myLists.set(id, {
+      card: { kind: "playlist", source: "netease", id, title: value, trackCount: 0 },
+      songs: [],
+    });
+  } else if (action === "delete") myLists.delete(id);
+  else if (action === "rename" && list) list.card.title = value;
+  else if (action === "add" && song) {
+    const target = myLists.get(value);
+    if (!target || target.songs.some((t) => t.id === song.id)) throw new Error();
+    target.songs.push(song);
+  } else if (action === "removeSong" && list && song)
+    list.songs = list.songs.filter((t) => t.id !== song.id);
+  else if (action === "likeSong" && song) hearts.add(song.id);
+  else if (action === "unlikeSong" && song) hearts.delete(song.id);
+  else if (action === "subscribe") saved.add(key);
+  else if (action === "unsubscribe") saved.delete(key);
+  else throw new Error();
+  return undefined;
+}
+
+export const serverCover = fetchCover;
+/** 提供与真机同一层级的服务器分类 */
+export async function serverGroups(kind: DiscoveryKind) {
+  return covers("netease", kind).map((card) => ({ card: { ...card, source: "streaming" } }));
+}
+/** 将分类关联到原始预览曲目 */
+export async function serverSongs(card: MobileCard) {
+  return (await syncServer()).filter((t) =>
+    card.kind === "artist"
+      ? t.artists[0].name === card.title
+      : card.kind === "album"
+        ? t.album?.name === card.title
+        : true,
+  );
+}

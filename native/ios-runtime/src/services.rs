@@ -110,7 +110,12 @@ impl Services {
                         (
                             "POST",
                             Some("interfacepc.music.163.com"),
-                            "/eapi/cloudsearch/pc" | "/eapi/v6/playlist/detail"
+                            "/eapi/cloudsearch/pc"
+                                | "/eapi/v6/playlist/detail"
+                                | "/eapi/song/like/get"
+                                | "/eapi/playlist/update/name"
+                                | "/eapi/playlist/subscribe"
+                                | "/eapi/playlist/unsubscribe"
                         ) | (
                             "POST",
                             Some("interfacepc.music.163.com"),
@@ -143,6 +148,20 @@ impl Services {
                                     | "/weapi/v3/discovery/recommend/songs"
                                     | "/weapi/artist/top"
                                     | "/weapi/album/new"
+                                    | "/weapi/nuser/account/get"
+                                    | "/weapi/user/playlist"
+                                    | "/weapi/v1/cloud/get"
+                                    | "/weapi/cloud/del"
+                                    | "/weapi/album/sublist"
+                                    | "/weapi/artist/sublist"
+                                    | "/weapi/playlist/create"
+                                    | "/weapi/playlist/remove"
+                                    | "/weapi/playlist/manipulate/tracks"
+                                    | "/weapi/song/like"
+                                    | "/weapi/album/sub"
+                                    | "/weapi/album/unsub"
+                                    | "/weapi/artist/sub"
+                                    | "/weapi/artist/unsub"
                             )
                             | (
                                 "GET",
