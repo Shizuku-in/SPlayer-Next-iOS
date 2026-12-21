@@ -40,6 +40,17 @@ export interface MobileCard extends MobileTarget {
   trackCount: number;
   description?: string;
 }
+export interface ListOrder {
+  field: "none" | "title" | "artist" | "album" | "duration";
+  desc: boolean;
+  word: string;
+}
+export interface MobileSuggestion {
+  kind: SearchKind;
+  title: string;
+  subtitle?: string;
+  id?: string;
+}
 export interface MobileHome {
   featured: "daily" | "local" | "favorites";
   favorites: number;
@@ -105,6 +116,7 @@ export interface MobileState {
   channels: number;
   favorite: boolean;
   playlists: string[];
+  searchHistory: string[];
   server: string;
   signedIn: Record<Platform, boolean>;
   cellular: boolean;
@@ -138,6 +150,8 @@ export interface MobilePage {
   view: Collection;
   offset: number;
   total: number;
+  order?: ListOrder;
+  loaded?: number;
   tracks: MobileTrack[];
   cards?: MobileCard[];
   header?: MobileCard;
@@ -162,6 +176,7 @@ export type LibraryAction =
   | "unsubscribe"
   | "clearHistory";
 export interface LibraryOptions {
+  queued?: number;
   owned?: boolean;
   removable?: boolean;
   subscribed?: boolean;
@@ -170,6 +185,7 @@ export interface LibraryOptions {
 }
 
 export type MobileEvent =
+  | { type: "suggestions"; request: string; items: MobileSuggestion[] }
   | { type: "transferProgress"; id: string; bytes: number; total?: number }
   | LyricChoice
   | { type: "managed"; request: string; error?: string; options?: LibraryOptions }
@@ -182,6 +198,20 @@ export type MobileEvent =
   | { type: "error"; message: string; request?: string };
 
 export type MobileCommand =
+  | { type: "routePicker"; x?: number; y?: number }
+  | { type: "suggest"; request: string; source: Platform; query: string }
+  | { type: "searchHistory"; action: "add" | "remove" | "clear"; word: string }
+  | { type: "clearQueue"; revision: number }
+  | {
+      type: "batch";
+      action: "favorite" | "append" | "download" | "playlist";
+      request: string;
+      view: Collection;
+      revision: number;
+      all: boolean;
+      indices: number[];
+      name?: string;
+    }
   | {
       type: "preference";
       key: keyof MobilePreferences;
@@ -231,6 +261,7 @@ export type MobileCommand =
       filter?: string;
       target?: MobileTarget;
       restore?: number;
+      order?: ListOrder;
     }
   | {
       type:

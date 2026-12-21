@@ -4,6 +4,7 @@ import type {
   MobileCard,
   MobileTarget,
   SearchKind,
+  MobileSuggestion,
 } from "@shared/types/mobile";
 import type { Platform } from "@shared/types/platform";
 import type { Track } from "@shared/types/player";
@@ -41,6 +42,7 @@ import {
   kgArtistToCoverItem,
   kgPlaylistToCoverItem,
 } from "../../src/utils/format/kugou";
+import searchSuggest from "@main/apis/netease/modules/search_suggest";
 import cloudsearch from "@main/apis/netease/modules/cloudsearch";
 import recommendSongs from "@main/apis/netease/modules/recommend_songs";
 import recommend from "@main/apis/netease/modules/recommend_resource";
@@ -185,11 +187,12 @@ export async function searchCatalog(
   kind: SearchKind,
   offset: number,
   signal: AbortSignal,
+  limit = pageSize,
 ): Promise<Catalog> {
   if (!keywords) return { tracks: [], cards: [] };
   if (source === "netease") {
     const type = { song: 1, album: 10, artist: 100, playlist: 1000 }[kind];
-    const body = await ncm(cloudsearch, { keywords, type, offset, limit: pageSize }, signal);
+    const body = await ncm(cloudsearch, { keywords, type, offset, limit }, signal);
     const result = body.result as {
       songs?: NeteaseSong[];
       albums?: NcmItem[];
@@ -207,10 +210,55 @@ export async function searchCatalog(
     keywords,
     type,
     page: offset / pageSize + 1,
-    limit: pageSize,
+    limit,
   })) as OnlineResult;
   signal.throwIfAborted();
   return { ...onlineCatalog(source, data), total: data.total };
+}
+
+/** NCM 复用桌面联想接口，QM、KG 每类只取首页的少量结果 */
+export async function suggestions(
+  source: Platform,
+  keywords: string,
+  signal: AbortSignal,
+): Promise<MobileSuggestion[]> {
+  if (source === "netease") {
+    const body = await ncm(searchSuggest, { keywords, type: "web" }, signal);
+    const result = body.result as Partial<
+      Record<
+        `${SearchKind}s`,
+        (NcmItem & { artists?: { name: string }[]; artist?: { name: string } })[]
+      >
+    >;
+    return (["song", "artist", "album", "playlist"] as const).flatMap((kind) =>
+      (result?.[`${kind}s`] ?? [])
+        .slice(0, 4)
+        .filter((item) => item.id > 0 && item.name)
+        .map((item) => ({
+          kind,
+          id: String(item.id),
+          title: item.name,
+          subtitle: item.artists?.map((a) => a.name).join(" / ") ?? item.artist?.name,
+        })),
+    );
+  }
+  const groups = await Promise.allSettled(
+    (["song", "artist", "album", "playlist"] as const).map((kind) =>
+      searchCatalog(source, keywords, kind, 0, signal, 4),
+    ),
+  );
+  return groups.flatMap((group) => {
+    if (group.status === "rejected") return [];
+    const { tracks, cards } = group.value;
+    return [
+      ...tracks.slice(0, 4).map((t) => ({
+        kind: "song" as const,
+        title: t.title,
+        subtitle: t.artists.map((a) => a.name).join(" / "),
+      })),
+      ...cards.slice(0, 4).map(({ kind, id, title, subtitle }) => ({ kind, id, title, subtitle })),
+    ];
+  });
 }
 
 /** 登录态失效时不把空的每日推荐当作成功 */

@@ -160,6 +160,19 @@ function covers(source: Platform, kind: DiscoveryKind): MobileCard[] {
   return [...items.values()];
 }
 
+/** 离线联想也按分类匹配，避免预览时请求在线服务 */
+export async function suggestions(source: Platform, keyword: string) {
+  const items = [
+    ...tracks.map((t) => ({ kind: "song" as const, title: t.title, subtitle: t.artists[0].name })),
+    ...covers(source, "artist"),
+    ...covers(source, "album"),
+    ...covers(source, "playlist"),
+  ];
+  return items.filter((t) =>
+    (t.title + " " + (t.subtitle ?? "")).toLowerCase().includes(keyword.toLowerCase()),
+  );
+}
+
 /** 缩短单页以便离线验证翻页和返回定位 */
 export async function searchCatalog(
   source: Platform,

@@ -1,3 +1,4 @@
+import AVKit
 import SwiftUI
 import UIKit
 import WebKit
@@ -73,6 +74,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     weak var web: WKWebView?
     private var page: String?
     private var sentCover: URL?
+    private let routePicker = AVRoutePickerView()
     private let selectionFeedback = UISelectionFeedbackGenerator()
     private let root = Bundle.main.resourceURL!.appendingPathComponent("web", isDirectory: true)
     private var index: URL { root.appendingPathComponent("index.html") }
@@ -183,6 +185,41 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             MusicDirectory.shared.activate(id)
             player.send("directory", MusicDirectory.shared.descriptor)
             return
+        case "routePicker":
+            // 跟随播放页底栏预留的触控区，页面切换与弹层期间移除
+            guard let x = body["x"] as? Double, let y = body["y"] as? Double,
+                  x >= 22, x <= web.bounds.width - 22, y >= 22, y <= web.bounds.height - 22 else {
+                routePicker.removeFromSuperview()
+                return
+            }
+            routePicker.frame = CGRect(x: x - 22, y: y - 22, width: 44, height: 44)
+            routePicker.tintColor = UIColor.white.withAlphaComponent(0.6)
+            if routePicker.superview == nil { web.addSubview(routePicker) }
+            return
+        case "clearQueue":
+            guard let revision = body["revision"] as? Int, revision >= 0 else { return }
+            args["revision"] = revision
+        case "suggest":
+            guard let source = body["source"] as? String, ["netease", "qqmusic", "kugou"].contains(source),
+                  let request = body["request"] as? String, request.hasPrefix(session + ":"), request.count < 80,
+                  let query = body["query"] as? String, query.count <= 120 else { return }
+            args = ["source": source, "request": request, "query": query]
+        case "searchHistory":
+            guard let action = body["action"] as? String, ["add", "remove", "clear"].contains(action),
+                  let word = body["word"] as? String, word.count <= 120 else { return }
+            args = ["action": action, "word": word]
+        case "batch":
+            guard let view = body["view"] as? String, views.contains(view),
+                  let revision = body["revision"] as? Int, revision >= 0,
+                  let request = body["request"] as? String, request.hasPrefix(session + ":"), request.count < 80,
+                  let action = body["action"] as? String, ["favorite", "append", "download", "playlist"].contains(action),
+                  let all = body["all"] as? Bool, let indices = body["indices"] as? [Int],
+                  indices.allSatisfy({ $0 >= 0 }) else { return }
+            args = ["action": action, "view": view, "revision": revision, "request": request, "all": all, "indices": indices]
+            if action == "playlist" {
+                guard let name = body["name"] as? String, !name.isEmpty, name.count <= 50 else { return }
+                args["name"] = name
+            }
         case "manage":
             guard let view = body["view"] as? String, views.contains(view),
                   let request = body["request"] as? String, request.hasPrefix(session + ":"), request.count < 80,
@@ -202,6 +239,11 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             args = ["view": view, "request": request, "offset": offset, "query": query]
             if let revision = body["revision"] as? Int { args["revision"] = revision }
             if let filter = body["filter"] as? String, filter.count <= 120 { args["filter"] = filter }
+            if let order = body["order"] as? [String: Any] {
+                guard let field = order["field"] as? String, ["none", "title", "artist", "album", "duration"].contains(field),
+                      let desc = order["desc"] as? Bool, let word = order["word"] as? String, word.count <= 120 else { return }
+                args["order"] = ["field": field, "desc": desc, "word": word]
+            }
             if let restore = body["restore"] as? Int { args["restore"] = restore }
             if let category = body["category"] as? String,
                ["song", "album", "artist", "playlist"].contains(category) {
@@ -259,6 +301,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     }
 
     func detach() {
+        routePicker.removeFromSuperview()
         page = nil
         sentCover = nil
         Player.shared.send("detach")

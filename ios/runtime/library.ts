@@ -8,6 +8,7 @@ import type {
   MobileTarget,
   MobileHome,
   MobileEvent,
+  ListOrder,
 } from "@shared/types/mobile";
 import { call, host } from "./host";
 import { localGroups, type Group } from "./groups";
@@ -21,7 +22,15 @@ import {
   fetchCover,
 } from "./sources";
 import { isPlatform } from "@shared/types/platform";
-import { dailySongs, discover, loadDetail, pageSize, searchCatalog, type Catalog } from "./catalog";
+import {
+  dailySongs,
+  discover,
+  loadDetail,
+  pageSize,
+  searchCatalog,
+  suggestions,
+  type Catalog,
+} from "./catalog";
 
 interface Result extends Catalog {
   view: Collection;
@@ -37,6 +46,8 @@ interface Result extends Catalog {
   unfiltered?: Track[];
   filter?: string;
   plays?: number[];
+  order?: ListOrder;
+  original?: Pick<Result, "tracks" | "plays">;
 }
 
 export type Entry = PlaybackQueueItem & { entryId: string };
@@ -53,6 +64,7 @@ export function restore<T>(
     | "favorites"
     | "playlists"
     | "history"
+    | "searchHistory"
     | "ranking"
     | "listening"
     | "playerOptions"
@@ -107,6 +119,8 @@ export class Library {
   folder = { id: "", name: "" };
   favorites = restore<Track[]>("favorites", []);
   playlists = new Map(restore<[string, Track[]][]>("playlists", []));
+  searchHistory = restore<string[]>("searchHistory", []);
+  private suggesting?: AbortController;
   history = restore<Track[]>("history", []);
   private revision = 0;
   private result?: Result;
@@ -153,20 +167,59 @@ export class Library {
 
   /** 收藏和自建歌单使用与队列一致的稳定身份 */
   collect(track: Track, name?: string) {
+    if (name) return this.collectMany([track], name);
+    this.favorites = this.favorites.some((t) => sameTrack(t, track))
+      ? this.favorites.filter((t) => !sameTrack(t, track))
+      : [track, ...this.favorites];
+    host.save("favorites", JSON.stringify(this.favorites));
+  }
+
+  /** 批量收藏只添加缺少的歌曲，已有收藏不会被反选移除 */
+  collectMany(tracks: Track[], name?: string) {
+    const list = name ? (this.playlists.get(name) ?? []) : this.favorites;
+    /** 与 sameTrack 保持一致，批量去重只遍历一次 */
+    const key = (t: Track) => JSON.stringify([t.source, t.id, t.serverId, t.serverRevision]);
+    const seen = new Set(list.map(key));
+    const added = tracks.filter((t) => {
+      const id = key(t);
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
     if (name) {
-      const list = this.playlists.get(name) ?? [];
-      if (!list.some((t) => sameTrack(t, track))) this.playlists.set(name, [...list, track]);
+      this.playlists.set(name, list.concat(added));
       host.save("playlists", JSON.stringify([...this.playlists]));
     } else {
-      this.favorites = this.favorites.some((t) => sameTrack(t, track))
-        ? this.favorites.filter((t) => !sameTrack(t, track))
-        : [track, ...this.favorites];
+      this.favorites = added.concat(list);
       host.save("favorites", JSON.stringify(this.favorites));
     }
   }
 
+  /** 只记主动提交的关键词，与桌面端一样最多保留 20 条 */
+  remember(cmd: Extract<MobileCommand, { type: "searchHistory" }>) {
+    const word = cmd.word.trim();
+    if (cmd.action === "clear") this.searchHistory = [];
+    else if (word && word.length <= 120) {
+      this.searchHistory = this.searchHistory.filter((item) => item !== word);
+      if (cmd.action === "add") this.searchHistory = [word, ...this.searchHistory].slice(0, 20);
+    }
+    host.save("searchHistory", JSON.stringify(this.searchHistory));
+  }
+
+  /** 联想与正式检索互不占用列表版本，失败时仍能提交搜索 */
+  async suggest({ request, source, query }: Extract<MobileCommand, { type: "suggest" }>) {
+    this.suggesting?.abort();
+    if (!query.trim() || !isPlatform(source)) return;
+    const controller = (this.suggesting = new AbortController());
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(6000)]);
+    const items = await suggestions(source, query.trim(), signal).catch(() => []);
+    if (!controller.signal.aborted)
+      host.notify(JSON.stringify({ type: "suggestions", request, items } satisfies MobileEvent));
+  }
+
   /** 页面离开只取消查询，不干扰已提交的播放 */
   cancel() {
+    this.suggesting?.abort();
     this.query?.abort();
     this.query = undefined;
   }
@@ -203,7 +256,8 @@ export class Library {
         old.view === "home" ||
         (old.groups && result.view === "detail") ||
         (old.view === "personal" && result.view === "detail")) &&
-      (old.groups || (old.unfiltered ?? old.tracks).length + old.cards.length <= 1200)
+      (old.groups ||
+        (old.unfiltered ?? old.original?.tracks ?? old.tracks).length + old.cards.length <= 1200)
     ) {
       this.previous.set(old.revision, old);
       if (this.previous.size > 5) this.previous.delete(this.previous.keys().next().value!);
@@ -271,6 +325,45 @@ export class Library {
     );
   }
 
+  /** 在未分页的快照上排列，播放、封面、统计与批量操作共用同一顺序 */
+  private arrange(data: Result, order: ListOrder) {
+    const { field, desc, word } = order;
+    const source = data.original ?? { tracks: data.tracks, plays: data.plays };
+    const text = word.trim().toLowerCase();
+    data.revision = ++this.revision;
+    data.shown = 0;
+    data.order = order;
+    if (field === "none" && !text) {
+      data.order = undefined;
+      data.original = undefined;
+      data.tracks = source.tracks;
+      data.plays = source.plays;
+      return;
+    }
+    data.original = source;
+    const rows = source.tracks.flatMap((track, index) => {
+      const artist = track.artists.map((a) => a.name).join(" / ");
+      const album = track.album?.name ?? "";
+      if (text && ![track.title, artist, album].some((value) => value.toLowerCase().includes(text)))
+        return [];
+      const key =
+        field === "duration"
+          ? track.duration
+          : (field === "album" ? album : field === "artist" ? artist : track.title)
+              .toLowerCase()
+              // QuickJS 无 Intl.Collator，按数字长度排列曲目编号
+              .replace(/\d+/g, (digits) => {
+                const number = digits.replace(/^0+(?=\d)/, "");
+                return number.length.toString().padStart(6, "0") + number;
+              });
+      return [{ track, index, key }];
+    });
+    if (field !== "none")
+      rows.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0) * (desc ? -1 : 1));
+    data.tracks = rows.map((r) => r.track);
+    data.plays = source.plays && rows.map((r) => source.plays![r.index]);
+  }
+
   /** 页面只收到协议路径，封面下标 0 留给详情头图 */
   private publish(cmd: Browse, result: Result, pending = false) {
     const { view, request, offset } = cmd;
@@ -314,6 +407,9 @@ export class Library {
       revision,
       offset,
       pending,
+      order: result.order,
+      loaded:
+        isPlatform(view) && !searchCards ? (result.original?.tracks ?? tracks).length : undefined,
       stats: result.stats,
       filter: result.filter,
       profile: result.profile && {
@@ -325,7 +421,13 @@ export class Library {
         .slice(searchCards ? offset : 0, cardEnd)
         .map((item, i) => card(item, i + 1 + (searchCards ? offset : 0))),
       header: header && card(header, 0),
-      total: result.total ?? (searchCards ? cards.length : tracks.length),
+      total:
+        result.total ??
+        (searchCards
+          ? cards.length
+          : isPlatform(view)
+            ? (result.original?.tracks.length ?? tracks.length)
+            : tracks.length),
       home: home && { ...home, recent: recent!.map((t, i) => row(t, tracks.length + i)) },
     };
     host.notify(JSON.stringify(page));
@@ -333,9 +435,35 @@ export class Library {
 
   /** 普通列表在本地分页，分类搜索按需请求下一页并核对结果版本 */
   async browse(cmd: Browse, queue: Entry[], queueRevision: number, downloads: () => Track[]) {
+    const { view, query, offset, request } = cmd;
+    // 队列滚动只读内存，不打断后面的资料库查询或创建网络超时任务
+    if (view === "queue") {
+      if (offset && cmd.revision !== queueRevision) return;
+      const tracks = queue.slice(offset, offset + 80).map((entry, i) => ({
+        ...summary(entry.track, entry.entryId),
+        favorite: this.favorites.some((item) => sameTrack(item, entry.track)),
+        thumbnail:
+          (entry.track.source === "streaming" ? "streaming-cover" : "cache") +
+          "://list/queue/" +
+          queueRevision +
+          "/" +
+          (offset + i),
+      }));
+      host.notify(
+        JSON.stringify({
+          type: "page",
+          view,
+          request,
+          revision: queueRevision,
+          offset,
+          total: queue.length,
+          tracks,
+        } satisfies MobilePage),
+      );
+      return;
+    }
     this.cancel();
     const controller = (this.query = new AbortController());
-    const { view, query, offset, request } = cmd;
     const signal = AbortSignal.any([
       controller.signal,
       AbortSignal.timeout(
@@ -345,30 +473,19 @@ export class Library {
       ),
     ]);
     try {
-      if (view === "queue") {
-        if (offset && cmd.revision !== queueRevision) throw new Error();
-        const tracks = queue.slice(offset, offset + 80).map((entry, i) => ({
-          ...summary(entry.track, entry.entryId),
-          favorite: this.favorites.some((item) => sameTrack(item, entry.track)),
-          thumbnail:
-            (entry.track.source === "streaming" ? "streaming-cover" : "cache") +
-            "://list/queue/" +
-            queueRevision +
-            "/" +
-            (offset + i),
-        }));
-        host.notify(
-          JSON.stringify({
-            type: "page",
-            view,
-            request,
-            revision: queueRevision,
-            offset,
-            total: queue.length,
-            tracks,
-          } satisfies MobilePage),
-        );
-        return;
+      if (cmd.order) {
+        const data = this.result;
+        if (
+          !data ||
+          data.revision !== cmd.revision ||
+          data.view !== view ||
+          data.home ||
+          data.groups ||
+          offset
+        )
+          throw new Error();
+        this.arrange(data, cmd.order);
+        return this.publish(cmd, data);
       }
       const saved =
         cmd.restore &&
@@ -394,7 +511,8 @@ export class Library {
         (!active ||
           active.view !== view ||
           cmd.revision !== active.revision ||
-          active.shown !== offset ||
+          (active.original && active.search ? active.original.tracks.length : active.shown) !==
+            offset ||
           (active.search &&
             (active.search.query !== cmd.query || active.search.category !== cmd.category)))
       )
@@ -407,19 +525,25 @@ export class Library {
         signal.throwIfAborted();
         const count = data.tracks.length + data.cards.length;
         if (offset) {
-          data.tracks = active!.tracks.concat(data.tracks);
+          data.tracks = (active!.original?.tracks ?? active!.tracks).concat(data.tracks);
           data.cards = active!.cards.concat(data.cards);
         }
         // 服务器有时高报总数，空页必须终止
         if (!count) data.total = offset;
-        this.install({
+        const result: Result = {
           ...data,
           view,
           revision: offset ? active!.revision : ++this.revision,
           shown: offset,
           next: from + pageSize,
           search: { query, category: cmd.category },
-        });
+        };
+        if (offset && active?.order) {
+          this.arrange(result, active.order);
+          this.result = result;
+          return this.publish({ ...cmd, offset: 0 }, result);
+        }
+        this.install(result);
       } else if (view === "home") {
         const home = await this.homepage(cmd, signal);
         signal.throwIfAborted();
@@ -634,6 +758,22 @@ export class Library {
     if (!url) return;
     if (card?.source === "streaming") return serverCover(url, signal);
     return call<string>("artwork", { url }, signal);
+  }
+
+  /** 全选用排除行号表示，未翻到的本地分页也能参与操作 */
+  selected(cmd: Extract<MobileCommand, { type: "batch" }>) {
+    const data = this.result;
+    if (
+      !data ||
+      data.revision !== cmd.revision ||
+      data.view !== cmd.view ||
+      data.home ||
+      data.groups ||
+      cmd.indices.some((i) => !Number.isSafeInteger(i) || i < 0 || i >= data.shown)
+    )
+      return [];
+    const indices = new Set(cmd.indices);
+    return data.tracks.filter((_, i) => indices.has(i) !== cmd.all);
   }
 
   /** 页面只能选取已发布的版本，不能直接指定待播放资源 */

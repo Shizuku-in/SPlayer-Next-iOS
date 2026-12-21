@@ -142,6 +142,21 @@ export class Offline {
     this.pump();
   }
 
+  /** 只排入可用且未下载的歌曲，整批只写一次任务表 */
+  enqueueMany(tracks: Track[]) {
+    const before = this.tasks.length;
+    for (const track of tracks) {
+      if (this.tasks.length >= 50) break;
+      const key = mediaKey(track);
+      if (!key || this.downloads.has(key) || this.tasks.some((t) => !t.cache && t.key === key))
+        continue;
+      this.tasks.push({ key, id: host.random(12), track, cache: false, status: "queued" });
+    }
+    const queued = this.tasks.length - before;
+    if (queued) this.pump();
+    return queued;
+  }
+
   /** 任务操作绑定独立标识，不随列表排序变化 */
   control(action: "pause" | "resume" | "cancel", id = this.active?.task.id) {
     const task = this.tasks.find((t) => t.id === id);

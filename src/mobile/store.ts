@@ -16,6 +16,7 @@ import type {
   MobileCard,
   MobileHome,
   LibraryAction,
+  ListOrder,
   LibraryOptions,
   MobilePage,
   MobileTarget,
@@ -64,6 +65,9 @@ export const useMobile = defineStore("mobile", () => {
   const tracks = shallowRef<MobileTrack[]>([]);
   const query = ref("");
   const filter = ref("");
+  const order = shallowRef<ListOrder>();
+  const loaded = ref<number>();
+  const hasMore = computed(() => (loaded.value ?? tracks.value.length) < total.value);
   const total = ref(0);
   const position = ref(0);
   const busy = ref(false);
@@ -89,14 +93,24 @@ export const useMobile = defineStore("mobile", () => {
     link = target.value,
     restore?: number,
     text = filter.value,
+    arrange?: ListOrder,
   ) {
+    if (
+      collection === "queue" &&
+      view.value === "queue" &&
+      state.value?.queueRevision === revision.value &&
+      tracks.value.length
+    )
+      return;
     view.value = collection;
     query.value = keyword;
     filter.value = collection === "personal" && keyword === "cloud" ? text : "";
     target.value = collection === "detail" ? link : undefined;
     error.value = "";
     loadError.value = "";
-    if (!more) {
+    if (!more && !arrange) {
+      order.value = undefined;
+      loaded.value = undefined;
       tracks.value = [];
       cards.value = [];
       header.value = undefined;
@@ -105,8 +119,14 @@ export const useMobile = defineStore("mobile", () => {
       if (collection !== "personal") profile.value = undefined;
       total.value = 0;
     }
-    busy.value = true;
     request = api.request(++next);
+    if (collection === "queue") {
+      busy.value = false;
+      revision.value = state.value?.queueRevision ?? 0;
+      total.value = state.value?.count ?? 0;
+      return;
+    }
+    busy.value = true;
     send({
       type: "browse",
       view: collection,
@@ -114,15 +134,22 @@ export const useMobile = defineStore("mobile", () => {
       ...(filter.value ? { filter: filter.value } : {}),
       request,
       offset: more
-        ? collection === "detail" || tracks.value.length
-          ? tracks.value.length
-          : cards.value.length
+        ? (loaded.value ??
+          (collection === "detail" || tracks.value.length
+            ? tracks.value.length
+            : cards.value.length))
         : 0,
+      ...(arrange ? { order: { ...arrange } } : {}),
       category: category.value,
       revision: revision.value,
       ...(restore ? { restore } : {}),
       ...(target.value ? { target: { ...target.value } } : {}),
     });
+  }
+
+  /** 排序和筛选只刷新当前快照，不重新扫描或发起在线搜索 */
+  function arrange(value: ListOrder) {
+    browse(view.value, query.value, false, target.value, undefined, filter.value, value);
   }
 
   /** 触发操作失败时保留当前播放页面 */
@@ -153,6 +180,41 @@ export const useMobile = defineStore("mobile", () => {
         ...(value ? { value } : {}),
       });
     });
+  }
+
+  /** 等待同一列表的批量回执，收藏成功后只更新选中项 */
+  async function batch(
+    action: Extract<MobileCommand, { type: "batch" }>["action"],
+    all: boolean,
+    selected: Set<number>,
+    name?: string,
+  ) {
+    if (change || busy.value) return;
+    const id = api.request(++next);
+    const version = revision.value;
+    const collection = view.value;
+    const indices = [...selected];
+    const result = await new Promise<LibraryOptions | undefined>((finish) => {
+      change = { request: id, finish };
+      send({
+        type: "batch",
+        request: id,
+        revision: version,
+        view: collection,
+        action,
+        all,
+        indices,
+        ...(name ? { name } : {}),
+      });
+    });
+    if (!result || version !== revision.value || collection !== view.value) return;
+    if (action === "favorite") {
+      const positions = new Set(indices);
+      tracks.value = tracks.value.map((t, i) =>
+        positions.has(i) !== all ? { ...t, favorite: true } : t,
+      );
+    }
+    return result;
   }
 
   /** 进度按播放代次过滤，重连使用最新快照重锚插值 */
@@ -236,6 +298,8 @@ export const useMobile = defineStore("mobile", () => {
             ? [...cards.value, ...(event.cards ?? [])]
             : (event.cards ?? []);
         revision.value = event.revision;
+        order.value = event.order;
+        loaded.value = event.loaded;
         total.value = event.total;
         busy.value = !!event.pending;
         return;
@@ -309,6 +373,11 @@ export const useMobile = defineStore("mobile", () => {
     profile,
     stats,
     manage,
+    batch,
+    order,
+    loaded,
+    hasMore,
+    arrange,
     category,
     target,
     revision,

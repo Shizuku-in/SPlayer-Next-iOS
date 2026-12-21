@@ -32,7 +32,9 @@ import Download from "~icons/lucide/download";
 import Drive from "~icons/lucide/hard-drive";
 import Queue from "~icons/lucide/list-music";
 import Down from "~icons/lucide/chevron-down";
-import Up from "~icons/lucide/chevron-up";
+import TrackList from "./TrackList.vue";
+import QueueList from "./QueueList.vue";
+import SearchBox from "./SearchBox.vue";
 import Close from "~icons/lucide/x";
 import Play from "~icons/lucide/play";
 import Pause from "~icons/lucide/pause";
@@ -45,7 +47,6 @@ import MiniTrack from "./MiniTrack.vue";
 import PlaybackProgress from "./PlaybackProgress.vue";
 import { usePlayerSwipe } from "./usePlayerSwipe";
 import Lyrics from "./Lyrics.vue";
-import { songRowClass } from "@/components/list/songRow";
 import defaultCover from "@/assets/images/song.jpg";
 import {
   DEFAULT_PRIMARY,
@@ -54,14 +55,14 @@ import {
   extractColorFromImageElement,
 } from "@/utils/palette";
 
-import { useMobile, send, time } from "./store";
+import { useMobile, send } from "./store";
 import {
   ALL_PLATFORMS,
   PLATFORM_SHORT_NAME,
   isPlatform,
   type Platform,
 } from "@shared/types/platform";
-import type { Collection, MobileTrack, MobileTarget, SearchKind } from "@shared/types/mobile";
+import type { Collection, MobileTarget, SearchKind } from "@shared/types/mobile";
 
 const m = useMobile();
 const manager = ref<InstanceType<typeof LibraryActions>>();
@@ -141,6 +142,7 @@ const search = ref("");
 const platform = ref<Platform>("netease");
 const platformTabs = ALL_PLATFORMS.map((key) => ({ key, label: PLATFORM_SHORT_NAME[key] }));
 const searching = computed(() => isPlatform(m.view));
+const queueOpen = ref(false);
 const saving = ref(false);
 const qualityNames = mobile.playback.qualityNames;
 const name = ref("");
@@ -156,6 +158,29 @@ watch(
   () => (toolsOpen.value = false),
 );
 
+const output = ref<HTMLElement>();
+const showOutput = computed(
+  () =>
+    m.player &&
+    entered.value &&
+    !dragging.value &&
+    !saving.value &&
+    !collecting.value &&
+    !toolsOpen.value &&
+    !queueOpen.value,
+);
+/** 系统按钮与底栏同用一个 44 点触控区，不让原生视图遮挡弹层或主页 */
+function alignOutput() {
+  const box = showOutput.value && output.value?.getBoundingClientRect();
+  send(
+    box
+      ? { type: "routePicker", x: box.left + box.width / 2, y: box.top + box.height / 2 }
+      : { type: "routePicker" },
+  );
+}
+watch([showOutput, output, layout, wide], alignOutput, { flush: "post" });
+useEventListener(window, "resize", alignOutput);
+useResizeObserver(output, alignOutput);
 const list = ref<HTMLElement>();
 const kinds = (["song", "album", "artist", "playlist"] as const).map((key) => ({
   key,
@@ -242,12 +267,6 @@ const sections = [
 const tab = computed(() =>
   isPlatform(root.value) ? tabs[2] : (tabs.find((t) => t.view === root.value) ?? tabs[1]),
 );
-/** 重复入队时只标记实际正在播放的那一行 */
-function isCurrent(song: MobileTrack, index: number) {
-  return m.view === "queue"
-    ? state.value?.index === index
-    : track.value?.source === song.source && track.value.id === song.id;
-}
 const sourceLabel = computed(() => {
   const source = track.value?.source;
   return isPlatform(source)
@@ -301,6 +320,7 @@ watch(
   (open) => {
     if (!open) {
       entered.value = false;
+      queueOpen.value = false;
       saving.value = false;
       collecting.value = false;
       lyrics.value = layout.value === "fullLyric";
@@ -357,6 +377,7 @@ function back() {
   stack.value = stack.value.slice(0, -1);
   returning = last;
   detailTab.value = last.detailTab;
+  if (isPlatform(last.view)) search.value = last.query;
   m.browse(last.view, last.query, false, last.target, last.revision);
 }
 
@@ -493,6 +514,7 @@ function collect(value: string) {
           @scroll.passive="onScroll"
         >
           <ExploreHome v-if="m.view === 'home'" @open="detail" @visit="visit" />
+          <QueueList v-else-if="m.view === 'queue'" @menu="menuIndex = $event" />
           <template v-else>
             <DetailHeader v-if="inDetail" :collapsed="collapsed" />
             <div v-else class="heading">
@@ -515,10 +537,7 @@ function collect(value: string) {
                 <template #icon><Refresh :class="{ 'animate-spin': m.busy }" /></template>
               </SButton>
             </div>
-            <div
-              v-if="!inDetail && !searching && !['streaming', 'queue'].includes(m.view)"
-              class="chips"
-            >
+            <div v-if="!inDetail && !searching && m.view !== 'streaming'" class="chips">
               <button
                 v-for="s in sections"
                 :key="s.view"
@@ -557,17 +576,13 @@ function collect(value: string) {
                 @update:model-value="switchPlatform"
               />
             </div>
-            <form v-if="searching" class="search" @submit.prevent="open(platform)">
-              <input
-                v-model="search"
-                maxlength="120"
-                type="search"
-                enterkeyhint="search"
-                :placeholder="mobile.search"
-                :aria-label="'搜索 ' + PLATFORM_SHORT_NAME[platform]"
-              />
-              <button aria-label="搜索"><Search /></button>
-            </form>
+            <SearchBox
+              v-if="searching"
+              v-model="search"
+              :source="platform"
+              @submit="open(platform)"
+              @open="detail"
+            />
             <div v-if="m.view === 'streaming' || searching" class="account">
               {{
                 m.view === "streaming"
@@ -591,139 +606,85 @@ function collect(value: string) {
             <div v-else-if="m.target?.kind === 'artist' && m.cards.length" class="mt-4">
               <STabs v-model="detailTab" :tabs="detailTabs" />
             </div>
-            <DiscoveryGrid
-              v-if="showCards && m.cards.length"
-              :items="m.cards"
-              class="mt-4"
-              @open="detail"
-            />
-            <template v-if="m.view !== 'downloads' || downloadTab === 'done'">
-              <div v-if="!showCards && (!searching || m.query)" class="summary">
-                <b>
-                  {{
-                    m.view === "playlist"
-                      ? m.query
-                      : m.view === "personal"
-                        ? m.query === "cloud"
-                          ? mine.cloud
-                          : mine.liked
-                        : m.view === "stats"
-                          ? mine.ranking
-                          : inDetail
-                            ? artistText.songs
-                            : labels[m.view]
-                  }}
-                </b>
-                <span>{{ m.total }} 首</span>
-                <SButton
-                  v-if="m.tracks.length"
-                  type="primary"
-                  variant="secondary"
-                  round
-                  :aria-label="
-                    searching && m.total > m.tracks.length ? mobile.playLoaded : '播放全部'
-                  "
-                  @click="m.edit('select', 0)"
-                >
-                  <template #icon><IconLucidePlay /></template>
-                  {{ searching && m.total > m.tracks.length ? mobile.playLoaded : "播放全部" }}
-                </SButton>
-              </div>
-              <div
-                v-if="showCards ? !m.cards.length : !m.tracks.length"
-                class="empty"
-                role="status"
-              >
-                <template v-if="m.busy">
-                  <SLoading class="size-9 text-primary/70" />
-                  <p>正在读取…</p>
-                </template>
-                <template v-else-if="m.loadError">
-                  <IconLucideTriangleAlert class="size-14 text-red-500/50" />
-                  <p>{{ m.loadError }}</p>
-                  <SButton variant="secondary" @click="m.browse()">
-                    <template #icon><IconLucideRotateCw /></template>
-                    重试
-                  </SButton>
-                </template>
-                <template v-else>
-                  <IconLucideSearchX v-if="searching && m.query" class="size-14 opacity-30" />
-                  <Search v-else-if="searching" class="size-14 opacity-30" />
-                  <IconLucideMusic v-else class="size-12 opacity-30" />
-                  <p>{{ empty }}</p>
-                  <SButton
-                    v-if="m.view === 'streaming' && !state.server"
-                    type="primary"
-                    variant="secondary"
-                    @click="send({ type: 'servers' })"
+            <Transition name="route-fade" mode="out-in">
+              <div :key="searching ? [platform, m.category, m.query].join('/') : m.view">
+                <DiscoveryGrid
+                  v-if="showCards && m.cards.length"
+                  :items="m.cards"
+                  class="mt-4"
+                  @open="detail"
+                />
+                <template v-if="m.view !== 'downloads' || downloadTab === 'done'">
+                  <TrackList
+                    v-if="!showCards && (!searching || m.query)"
+                    :title="
+                      m.view === 'playlist'
+                        ? m.query
+                        : m.view === 'personal'
+                          ? m.query === 'cloud'
+                            ? mine.cloud
+                            : mine.liked
+                          : m.view === 'stats'
+                            ? mine.ranking
+                            : inDetail
+                              ? artistText.songs
+                              : labels[m.view]
+                    "
+                    @menu="menuIndex = $event"
+                  />
+                  <div
+                    v-if="showCards ? !m.cards.length : !m.tracks.length"
+                    class="empty"
+                    role="status"
                   >
-                    <template #icon><Server /></template>
-                    添加服务器
-                  </SButton>
-                  <SButton
-                    v-if="m.view === 'local'"
-                    type="primary"
-                    variant="secondary"
-                    @click="m.browse()"
-                  >
-                    <template #icon><Refresh /></template>
-                    刷新本机音乐
-                  </SButton>
-                </template>
-              </div>
-              <template v-if="!showCards">
-                <article
-                  v-for="(song, i) in m.tracks"
-                  :key="song.entryId ?? song.source + ':' + song.id + ':' + i"
-                  :class="songRowClass(false, isCurrent(song, i))"
-                  :aria-current="isCurrent(song, i)"
-                >
+                    <template v-if="m.busy">
+                      <SLoading class="size-9 text-primary/70" />
+                      <p>正在读取…</p>
+                    </template>
+                    <template v-else-if="m.loadError">
+                      <IconLucideTriangleAlert class="size-14 text-red-500/50" />
+                      <p>{{ m.loadError }}</p>
+                      <SButton variant="secondary" @click="m.browse()">
+                        <template #icon><IconLucideRotateCw /></template>
+                        重试
+                      </SButton>
+                    </template>
+                    <template v-else>
+                      <IconLucideSearchX v-if="searching && m.query" class="size-14 opacity-30" />
+                      <Search v-else-if="searching" class="size-14 opacity-30" />
+                      <IconLucideMusic v-else class="size-12 opacity-30" />
+                      <p>{{ m.order?.word ? songList.noResults : empty }}</p>
+                      <SButton
+                        v-if="m.view === 'streaming' && !state.server"
+                        type="primary"
+                        variant="secondary"
+                        @click="send({ type: 'servers' })"
+                      >
+                        <template #icon><Server /></template>
+                        添加服务器
+                      </SButton>
+                      <SButton
+                        v-if="m.view === 'local'"
+                        type="primary"
+                        variant="secondary"
+                        @click="m.browse()"
+                      >
+                        <template #icon><Refresh /></template>
+                        刷新本机音乐
+                      </SButton>
+                    </template>
+                  </div>
                   <button
-                    class="row"
-                    @click="m.edit('select', i)"
-                    @contextmenu.prevent="menuIndex = i"
+                    v-if="showCards ? m.view !== 'detail' && m.cards.length < m.total : m.hasMore"
+                    class="more"
+                    :disabled="m.busy"
+                    @click="m.browse(m.view, m.query, true)"
                   >
-                    <span class="num">
-                      <IconLucideMusic v-if="isCurrent(song, i)" />
-                      <template v-else>{{ i + 1 }}</template>
-                    </span>
-                    <SImg class="track-cover size-12 rounded-lg shrink-0" :src="song.thumbnail" />
-                    <span class="label">
-                      <b :class="{ 'text-primary': isCurrent(song, i) }">
-                        {{ song.title }}
-                      </b>
-                      <small>
-                        {{ song.artist || (song.source === "local" ? "本地音乐" : "未知歌手")
-                        }}{{ song.album ? " · " + song.album : "" }}
-                      </small>
-                    </span>
-                    <small v-if="song.plays">{{ song.plays }}{{ mine.times }}</small>
-                    <small v-else-if="song.duration">{{ time(song.duration) }}</small>
+                    加载更多
                   </button>
-                  <template v-if="m.view === 'queue'">
-                    <button aria-label="上移" :disabled="i === 0" @click="m.edit('move', i, i - 1)">
-                      <Up />
-                    </button>
-                    <button aria-label="移除" @click="m.edit('remove', i)"><Close /></button>
-                  </template>
-                  <button :aria-label="songList.context.more" @click="menuIndex = i">
-                    <IconLucideEllipsis />
-                  </button>
-                </article>
-              </template>
-              <button
-                v-if="
-                  showCards
-                    ? m.view !== 'detail' && m.cards.length < m.total
-                    : m.tracks.length < m.total
-                "
-                class="more"
-                :disabled="m.busy"
-                @click="m.browse(m.view, m.query, true)"
-              >
-                加载更多
-              </button>
-            </template>
+                </template>
+              </div>
+            </Transition>
           </template>
         </section>
       </Transition>
@@ -919,29 +880,46 @@ function collect(value: string) {
               </div>
             </Transition>
           </div>
-          <SButton
-            type="cover"
-            variant="ghost"
-            circle
-            :size="44"
-            :icon-size="26"
-            aria-label="收藏"
-            :aria-pressed="state.favorite"
-            @click="send({ type: 'favorite' })"
-          >
-            <template #icon>
-              <SIconSwap :active="state.favorite">
-                <template #on>
-                  <IconSpAmStarFilled v-if="apple" />
-                  <IconMaterialSymbolsFavoriteRounded v-else />
-                </template>
-                <template #off>
-                  <IconSpAmStar v-if="apple" />
-                  <IconMaterialSymbolsFavoriteOutlineRounded v-else />
-                </template>
-              </SIconSwap>
-            </template>
-          </SButton>
+          <div class="flex items-center shrink-0">
+            <SButton
+              v-if="track.source !== 'local'"
+              type="cover"
+              variant="ghost"
+              circle
+              :size="44"
+              :icon-size="22"
+              aria-label="下载与缓存"
+              @click="saving = true"
+            >
+              <template #icon>
+                <IconLucideCircleCheck v-if="state.downloaded || state.cached" />
+                <Download v-else />
+              </template>
+            </SButton>
+            <SButton
+              type="cover"
+              variant="ghost"
+              circle
+              :size="44"
+              :icon-size="26"
+              aria-label="收藏"
+              :aria-pressed="state.favorite"
+              @click="send({ type: 'favorite' })"
+            >
+              <template #icon>
+                <SIconSwap :active="state.favorite">
+                  <template #on>
+                    <IconSpAmStarFilled v-if="apple" />
+                    <IconMaterialSymbolsFavoriteRounded v-else />
+                  </template>
+                  <template #off>
+                    <IconSpAmStar v-if="apple" />
+                    <IconMaterialSymbolsFavoriteOutlineRounded v-else />
+                  </template>
+                </SIconSwap>
+              </template>
+            </SButton>
+          </div>
         </div>
         <PlaybackProgress :key="track.entryId" />
         <div class="controls">
@@ -1022,7 +1000,7 @@ function collect(value: string) {
             circle
             :size="44"
             aria-label="播放队列"
-            @click="open('queue')"
+            @click="queueOpen = true"
           >
             <template #icon>
               <IconSpAmPlaylist v-if="apple" />
@@ -1041,14 +1019,7 @@ function collect(value: string) {
             <IconLucideTextQuote v-else />
             {{ dual ? "歌词" : lyrics ? "封面" : "歌词" }}
           </button>
-          <button
-            v-if="track.source !== 'local'"
-            aria-label="下载与缓存"
-            :class="{ active: state.downloaded || state.cached }"
-            @click="saving = true"
-          >
-            <Download />
-          </button>
+          <span ref="output" class="output" aria-hidden="true"><IconLucideAirplay /></span>
           <label>
             倍速
             <select
@@ -1064,6 +1035,13 @@ function collect(value: string) {
             </select>
           </label>
         </div>
+        <Transition name="drawer">
+          <div v-if="queueOpen" class="shade queue-panel" @click.self="queueOpen = false">
+            <section class="sheet" role="dialog" aria-label="播放队列">
+              <QueueList panel @close="queueOpen = false" />
+            </section>
+          </div>
+        </Transition>
         <Transition name="drawer">
           <PlayerTools v-if="toolsOpen" @close="toolsOpen = false" />
         </Transition>

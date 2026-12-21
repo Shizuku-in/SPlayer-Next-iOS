@@ -257,6 +257,94 @@ fn thumbnail_requires_current_library_revision() {
     assert_eq!(receive(&rx)["data"], Value::Null);
 }
 
+/// 从未发布的本地分页筛选，反选排除项后校验收藏顺序和过期行号
+#[test]
+#[ignore = "由 pnpm test:ios 构建业务包"]
+fn list_snapshot_and_batch_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let tone = fixtures::tone_file(48_000, "batch");
+    for i in 0..85 {
+        std::fs::copy(&tone, dir.path().join(format!("track{i:02}.wav"))).unwrap();
+    }
+    let (host, rx) = launch(dir.path());
+    send(&host, browse("local", ""));
+    let page = receive(&rx);
+    assert_eq!(page["tracks"].as_array().unwrap().len(), 80);
+    let mut arrange = browse("local", "");
+    arrange["revision"] = page["revision"].clone();
+    arrange["order"] = json!({"field":"title","desc":true,"word":"TRACK8"});
+    send(&host, arrange);
+    let sorted = receive(&rx);
+    assert_eq!(sorted["total"], 5);
+    assert_eq!(sorted["tracks"][0]["title"], "track84");
+    let mut batch = json!({"type":"batch","action":"favorite","view":"local","all":true,"indices":[1],"revision":page["revision"],"request":"batch"});
+    send(&host, batch.clone());
+    assert!(receive(&rx)["error"].is_string());
+    batch["revision"] = sorted["revision"].clone();
+    for _ in 0..2 {
+        send(&host, batch.clone());
+        assert!(wait_event(&rx, |e| e["type"] == "managed")["error"].is_null());
+    }
+    send(&host, browse("favorites", ""));
+    let favorites = receive(&rx);
+    assert_eq!(favorites["total"], 4);
+    assert_eq!(favorites["tracks"][1]["title"], "track82");
+}
+
+/// 联想不能覆盖已加载的搜索快照，分页重新排序后遵守下载上限
+#[test]
+#[ignore = "由 pnpm test:ios 提供本地协议测试服务"]
+fn suggestions_paging_and_batch_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, rx) = launch(dir.path());
+    send(
+        &host,
+        json!({"type":"preference","key":"wifiOnly","value":true}),
+    );
+    send(&host, json!({"type":"network","cellular":true}));
+    send(&host, browse("netease", "多页"));
+    let first = wait_event(&rx, |e| e["type"] == "page");
+    assert_eq!(first["loaded"], 30);
+    send(
+        &host,
+        json!({"type":"suggest","source":"netease","query":"歌手","request":"s"}),
+    );
+    let hints = receive(&rx);
+    assert_eq!(hints["items"].as_array().unwrap().len(), 4);
+    assert!(hints["items"][2].get("cover").is_none());
+    let mut cmd = browse("netease", "多页");
+    cmd["revision"] = first["revision"].clone();
+    cmd["order"] = json!({"field":"title","desc":true,"word":""});
+    send(&host, cmd);
+    let sorted = receive(&rx);
+    assert_eq!(sorted["tracks"][0]["title"], "曲目29");
+    let mut more = browse("netease", "多页");
+    more["offset"] = sorted["loaded"].clone();
+    more["revision"] = sorted["revision"].clone();
+    send(&host, more);
+    let page = receive(&rx);
+    assert_eq!(page["tracks"][0]["title"], "曲目54");
+    send(
+        &host,
+        json!({"type":"batch","action":"download","request":"batch","view":"netease","revision":page["revision"],"all":true,"indices":[]}),
+    );
+    let tasks = receive(&rx);
+    assert_eq!(tasks["tasks"].as_array().unwrap().len(), 50);
+    assert_eq!(tasks["tasks"][0]["title"], "曲目54");
+    assert_eq!(receive(&rx)["options"]["queued"], 50);
+    for word in ["歌手", "专辑", "歌手"] {
+        send(
+            &host,
+            json!({"type":"searchHistory","action":"add","word":word}),
+        );
+        receive(&rx);
+    }
+    drop(host);
+    let (host, rx) = launch(dir.path());
+    send(&host, json!({"type":"snapshot"}));
+    assert_eq!(receive(&rx)["searchHistory"], json!(["歌手", "专辑"]));
+}
+
 /// 预载后插播应保留原队列和重复歌曲各自的身份
 #[test]
 #[ignore = "由 scripts/test-pipewire.sh --ios 提供隔离的音频输出"]
@@ -287,6 +375,27 @@ fn pipewire_insert_next_from_library() {
     let tracks = &queue["tracks"];
     assert_eq!(tracks[2]["id"], page["tracks"][1]["id"]);
     assert_ne!(tracks[1]["entryId"], tracks[3]["entryId"]);
+    send(
+        &host,
+        json!({"type":"move","view":"queue","revision":queue["revision"],"index":1,"to":3}),
+    );
+    let moved = wait_event(&rx, |e| e["index"] == 3);
+    assert_eq!(moved["current"]["entryId"], tracks[1]["entryId"]);
+    send(
+        &host,
+        json!({"type":"clearQueue","revision":queue["revision"]}),
+    );
+    assert_eq!(wait_event(&rx, |e| e["type"] == "state")["count"], 4);
+    send(
+        &host,
+        json!({"type":"clearQueue","revision":moved["queueRevision"]}),
+    );
+    let stopped = wait_event(&rx, |e| e["count"] == 0);
+    assert_eq!(stopped["playing"], false);
+    drop(host);
+    let (host, rx) = launch(dir.path());
+    send(&host, json!({"type":"snapshot"}));
+    assert!(receive(&rx)["current"].is_null());
 }
 
 fn wait_event(rx: &mpsc::Receiver<Value>, matches: impl Fn(&Value) -> bool) -> Value {

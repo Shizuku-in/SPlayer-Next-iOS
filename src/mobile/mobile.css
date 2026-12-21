@@ -581,8 +581,27 @@ nav button:not(.active) {
   width: 20px;
   height: 20px;
 }
-.options [aria-pressed="true"],
-.options .active {
+.options .output {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+}
+:root:not([data-preview]) .output svg {
+  display: none;
+}
+.full:not(.classic) .options,
+.apple.classic .options {
+  display: grid;
+  grid-template-columns: 1fr 44px 1fr;
+}
+.options > button {
+  justify-self: start;
+}
+.options label {
+  justify-self: end;
+}
+.options [aria-pressed="true"] {
   color: var(--ink);
 }
 .options label {
@@ -1177,4 +1196,18 @@ nav button,
   .apple.classic .controls {
     transition: none;
   }
+}
+.queue-panel {
+  z-index: 2;
+}
+.queue-panel .sheet {
+  height: min(74vh, 720px);
+  max-height: calc(100% - 8px);
+  background: linear-gradient(#0009, #0009), rgb(var(--s-cover-base));
+  padding: 20px max(16px, env(safe-area-inset-right)) var(--bottom)
+    max(16px, env(safe-area-inset-left));
+}
+.scroll[data-route="queue"] {
+  overflow: hidden;
+  min-height: 0;
 }

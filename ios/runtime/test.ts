@@ -182,6 +182,14 @@ const server = createServer(async (request, response) => {
     const item = { id: 89, name: "专辑", picUrl: "https://p1.music.126.net/album.jpg" };
     const song = { id: 41, name: "第一首", al: item, ar: [{ id: 77, name: "歌手" }] };
     const routes: Record<string, unknown> = {
+      "/weapi/search/suggest/web": {
+        result: {
+          songs: [{ ...song, artists: song.ar }],
+          artists: song.ar,
+          albums: [item],
+          playlists: [item],
+        },
+      },
       "/weapi/nuser/account/get": {
         profile: { userId: 7, nickname: "测试用户", avatarUrl: item.picUrl },
       },
@@ -250,7 +258,16 @@ const server = createServer(async (request, response) => {
     }
     const reply = JSON.stringify({
       code: 200,
-      result: { songs: [{ id: s === "插件" ? 43 : 42, name: s }] },
+      result:
+        s === "多页"
+          ? {
+              songCount: 55,
+              songs: Array.from({ length: offset ? 25 : 30 }, (_, i) => ({
+                id: offset + i + 1,
+                name: "曲目" + String(offset + i).padStart(2, "0"),
+              })),
+            }
+          : { songs: [{ id: s === "插件" ? 43 : 42, name: s }] },
     });
     if (s === "延迟") setTimeout(() => response.end(reply), 300);
     else response.end(reply);

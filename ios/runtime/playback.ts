@@ -8,6 +8,7 @@ import type {
   MobileEffects,
   Collection,
   MobileCommand,
+  MobileEvent,
   MobileMode,
   MobileState,
 } from "@shared/types/mobile";
@@ -185,6 +186,7 @@ export class PlaybackController {
       error: this.error,
       favorite: this.library.favorites.some((t) => sameTrack(t, e?.track)),
       playlists: [...this.library.playlists.keys()],
+      searchHistory: this.library.searchHistory,
       folder: this.library.folder.name,
       folders: this.folders,
       folderRevision: this.folderRevision,
@@ -537,6 +539,58 @@ export class PlaybackController {
     this.publish();
   }
 
+  /** 清空时同步作废预载、播放意图及可恢复的位置 */
+  private clearQueue() {
+    this.queue.entries = [];
+    this.queue.order = [];
+    this.saveQueue();
+    this.reset();
+    this.current = undefined;
+    this.intent = this.resume = false;
+    this.status = { position: 0, duration: 0, generation: 0, playing: false, rate: 0, channels: 0 };
+    this.error = "";
+    host.stop();
+    this.checkpoint();
+    this.publish();
+  }
+
+  /** 追加时保留重复条目的独立身份，空队列从首个新增项开始播放 */
+  private append(tracks: Track[], view: Collection) {
+    const { entries, order } = this.queue;
+    const start = entries.length;
+    for (const track of tracks) {
+      const item = entry(track, view);
+      entries.push(item);
+      order.push(item.entryId);
+    }
+    this.saveQueue();
+    if (!this.current) return this.choose(entries[start]);
+    this.publish();
+    this.preload();
+  }
+
+  /** 同一批次按列表顺序一次提交，版本过期时整批拒绝 */
+  private batch(cmd: Extract<MobileCommand, { type: "batch" }>) {
+    const { request, action, view } = cmd;
+    const reply: Extract<MobileEvent, { type: "managed" }> = { type: "managed", request };
+    try {
+      const tracks = this.library.selected(cmd);
+      if (!tracks.length) throw new Error();
+      if (action === "append") this.append(tracks, view);
+      else if (action === "download") reply.options = { queued: this.offline.enqueueMany(tracks) };
+      else {
+        const name = cmd.name?.trim();
+        if (action !== "favorite" && (action !== "playlist" || !name || name.length > 50))
+          throw new Error();
+        this.library.collectMany(tracks, action === "playlist" ? name : undefined);
+        this.publish();
+      }
+    } catch {
+      reply.error = "批量操作失败，请刷新后重试";
+    }
+    host.notify(JSON.stringify(reply));
+  }
+
   /** 仅接受当前列表版本和有效行号，保留重复入队项的身份 */
   private edit(cmd: Edit) {
     const { entries, mode, revision } = this.queue;
@@ -568,13 +622,7 @@ export class PlaybackController {
     } else if (result) {
       const { list } = result;
       if (type === "append" || type === "appendAll") {
-        const added = (type === "append" ? [track] : list).map((t) => entry(t, view));
-        for (const item of added) {
-          entries.push(item);
-          this.queue.order.push(item.entryId);
-        }
-        this.saveQueue();
-        if (!this.current) return this.choose(added[0]);
+        return this.append(type === "append" ? [track] : list, view);
       } else if (type === "select") {
         this.queue.entries = list.map((t) => entry(t, view));
         this.queue.order = this.queue.entries.map((e) => e.entryId);
@@ -591,24 +639,9 @@ export class PlaybackController {
       if (type === "remove") {
         const [removed] = entries.splice(index, 1);
         this.queue.order = this.queue.order.filter((id) => id !== removed.entryId);
+        if (!entries.length) return this.clearQueue();
         this.saveQueue();
-        if (this.current === removed) {
-          if (entries.length) return this.choose(entries[index % entries.length]);
-          this.reset();
-          this.current = undefined;
-          this.intent = false;
-          this.status = {
-            position: 0,
-            duration: 0,
-            generation: 0,
-            playing: false,
-            rate: 0,
-            channels: 0,
-          };
-          this.error = "";
-          host.stop();
-          this.checkpoint();
-        }
+        if (this.current === removed) return this.choose(entries[index % entries.length]);
       } else if (type === "move" && to !== undefined && Number.isSafeInteger(to) && entries[to]) {
         entries.splice(to, 0, ...entries.splice(index, 1));
         if (mode !== "shuffle") this.queue.order = entries.map((e) => e.entryId);
@@ -771,6 +804,16 @@ export class PlaybackController {
         return this.library.invalidate();
       case "checkpoint":
         return this.checkpoint();
+      case "clearQueue":
+        if (cmd.revision === this.queue.revision) return this.clearQueue();
+        return this.publish();
+      case "batch":
+        return this.batch(cmd);
+      case "suggest":
+        return void this.library.suggest(cmd);
+      case "searchHistory":
+        this.library.remember(cmd);
+        return this.publish();
       case "manage":
         return void this.library
           .manage(cmd, this.queue.entries, this.queue.revision)

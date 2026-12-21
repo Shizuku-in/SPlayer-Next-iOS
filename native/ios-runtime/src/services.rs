@@ -156,6 +156,7 @@ impl Services {
                                 "POST",
                                 Some("music.163.com"),
                                 "/weapi/personalized/playlist"
+                                    | "/weapi/search/suggest/web"
                                     | "/weapi/v1/discovery/recommend/resource"
                                     | "/weapi/v3/discovery/recommend/songs"
                                     | "/weapi/artist/top"

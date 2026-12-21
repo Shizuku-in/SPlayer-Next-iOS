@@ -11,6 +11,7 @@ const page = window as Window & { splayerReceive?: (session: string, event: Mobi
 /** 替代 WKWebView 的消息端口，不加载原生凭据和在线服务 */
 function postMessage(command: MobileCommand & { page: string }) {
   session = command.page;
+  if (command.type === "snapshot") document.documentElement.dataset.preview = "";
   if (command.type === "folder")
     return player.dispatch({ type: "directory", id: "preview", name: "示例目录" });
   if (["accounts", "plugins", "servers"].includes(command.type)) {

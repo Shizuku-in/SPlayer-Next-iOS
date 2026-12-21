@@ -16,6 +16,6 @@ final class Startup: XCTestCase {
         XCTAssertTrue(cancel.waitForExistence(timeout: 5))
         cancel.tap()
         app.buttons["播放队列"].firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["这里还没有歌曲"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["播放列表为空"].waitForExistence(timeout: 10))
     }
 }

@@ -1,5 +1,4 @@
 import AVFoundation
-import AVKit
 import Combine
 import Network
 import UniformTypeIdentifiers
@@ -242,10 +241,10 @@ final class Player: ObservableObject {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = lockInfo
         case "error":
             if !ready { message = event["message"] as? String ?? "核心初始化失败" }
-        case "transferProgress", "page", "lyricChoice", "lyric", "notice", "managed": break
+        case "suggestions", "transferProgress", "page", "lyricChoice", "lyric", "notice", "managed": break
         default: return
         }
-        guard active || type == "page" || type == "lyricChoice" || type == "managed" || type == "error" else { return }
+        guard active || type == "suggestions" || type == "page" || type == "lyricChoice" || type == "managed" || type == "error" else { return }
         if type != "artwork" { bridge?.deliver(event) }
         if (type == "artwork" || type == "state"), let currentID {
             bridge?.deliverCover(artwork, entryID: currentID)
@@ -253,12 +252,6 @@ final class Player: ObservableObject {
     }
 
     deinit { splayer_free(runtime) }
-}
-
-/// 系统输出路由选择器
-private struct RoutePicker: UIViewRepresentable {
-    func makeUIView(context: Context) -> AVRoutePickerView { AVRoutePickerView() }
-    func updateUIView(_ view: AVRoutePickerView, context: Context) {}
 }
 
 @main
@@ -270,9 +263,6 @@ struct SPlayerApp: App {
         WindowGroup {
             MobileView()
                 .ignoresSafeArea(.container)
-                .overlay(alignment: .topTrailing) {
-                    RoutePicker().frame(width: 44, height: 44).padding(.trailing, 12).padding(.top, 6)
-                }
                 .fileImporter(isPresented: $player.showFolder, allowedContentTypes: [.folder]) { result in
                     do {
                         try MusicDirectory.shared.select(result.get())
