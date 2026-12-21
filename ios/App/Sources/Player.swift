@@ -20,6 +20,9 @@ final class Player: ObservableObject {
     @Published var showFolder = false
     private let network = NWPathMonitor()
     @Published var showAccounts = false
+    @Published var showPlugins = false
+    @Published var showServers = false
+    private(set) var haptics = true
     @Published var message = ""
     weak var bridge: WebBridge?
     let artwork = Artwork()
@@ -117,7 +120,10 @@ final class Player: ObservableObject {
     /// 读取失败保留当前会话，解锁后再试
     func configureAccounts() {
         do {
-            let data = try JSONEncoder().encode(Accounts.read())
+            var current = try Accounts.read()
+            // 只有正在使用的服务器可以进入播放核心
+            current.savedServers = nil
+            let data = try JSONEncoder().encode(current)
             let accounts = try JSONSerialization.jsonObject(with: data)
             send("configure", ["accounts": accounts])
             needsUnlock = false
@@ -211,6 +217,7 @@ final class Player: ObservableObject {
             NSLog("NCM 网页会话不可用或上报失败，已跳过本次记录")
             return
         case "state":
+            haptics = (event["preferences"] as? [String: Any])?["haptics"] as? Bool ?? true
             updateLockScreen(event)
         case "thumbnail":
             if let request = event["request"] as? String {
@@ -235,7 +242,7 @@ final class Player: ObservableObject {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = lockInfo
         case "error":
             if !ready { message = event["message"] as? String ?? "核心初始化失败" }
-        case "page", "lyricChoice", "lyric", "notice", "managed": break
+        case "transferProgress", "page", "lyricChoice", "lyric", "notice", "managed": break
         default: return
         }
         guard active || type == "page" || type == "lyricChoice" || type == "managed" || type == "error" else { return }
@@ -273,6 +280,8 @@ struct SPlayerApp: App {
                     } catch { player.message = "无法访问此目录，请重新选择" }
                 }
                 .sheet(isPresented: $player.showAccounts) { AccountSheet() }
+                .sheet(isPresented: $player.showPlugins) { PluginSheet() }
+                .sheet(isPresented: $player.showServers) { ServerSheet() }
                 .alert("SPlayer", isPresented: Binding(get: { !player.message.isEmpty }, set: { if !$0 { player.message = "" } })) {
                     Button("好") { player.message = "" }
                 } message: { Text(player.message) }

@@ -55,6 +55,7 @@ export function setNetwork(next: boolean) {
 /** 只暴露配置状态，凭据仅在可信核心内使用 */
 export function accountStatus() {
   return {
+    pluginEnabled: !!plugin,
     signedIn: {
       netease: !!accounts.cookie,
       qqmusic: !!accounts.qqmusic,

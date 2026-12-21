@@ -12,7 +12,9 @@ const motion = usePreferredReducedMotion();
       <SMarquee fit class="min-w-0 font-bold">{{ m.current.title }}</SMarquee>
       <PlayerBarLyric
         :lines="m.parsed?.lines ?? []"
-        :index="m.state?.playing ? m.lyricIndex : -1"
+        :index="
+          m.state?.playing && m.state.preferences?.showLyricInBar !== false ? m.lyricIndex : -1
+        "
         :active="!m.player && motion !== 'reduce'"
       >
         <small key="artist">

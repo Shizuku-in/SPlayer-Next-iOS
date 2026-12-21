@@ -108,12 +108,23 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         let views = ["home", "daily", "detail", "local", "personal", "stats", "external", "downloads", "streaming", "netease", "qqmusic", "kugou", "favorites", "history", "playlist", "queue"]
         var args: [String: Any] = [:]
         switch type {
-        case "snapshot", "play", "pause", "previous", "next", "favorite", "cancelDownload", "clearCache": break
+        case "storage", "snapshot", "play", "pause", "previous", "next", "favorite", "cancelDownload", "clearCache": break
         case "folder": player.showFolder = true; return
         case "download", "cache", "deleteDownload":
             guard let id = body["entryId"] as? String, !id.isEmpty, id.count <= 64 else { return }
             args["entryId"] = id
         case "accounts": player.showAccounts = true; return
+        case "plugins": player.showPlugins = true; return
+        case "servers": player.showServers = true; return
+        case "preference":
+            guard let key = body["key"] as? String, let value = body["value"],
+                  ["themeMode", "lyricSize", "haptics", "showLyricInBar", "wifiOnly", "cacheLimit", "downloadQuality"].contains(key),
+                  value is NSNumber || (value as? String).map({ $0.count < 20 }) == true else { return }
+            args = ["key": key, "value": value]
+        case "transfer":
+            guard let id = body["id"] as? String, !id.isEmpty, id.count <= 64,
+                  let action = body["action"] as? String, ["cancel", "pause", "resume"].contains(action) else { return }
+            args = ["id": id, "action": action]
         case "seek", "speed":
             let key = type == "seek" ? "position" : "speed"
             guard let n = body[key] as? Double, n.isFinite, n >= 0 else { return }
@@ -204,7 +215,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
                       let title = target["title"] as? String else { return }
                 args["target"] = ["source": source, "kind": kind, "id": id, "title": String(title.prefix(200))]
             }
-        case "select", "append", "playNext", "appendAll", "like", "addTo", "remove", "move":
+        case "downloadRow", "deleteRow", "select", "append", "playNext", "appendAll", "like", "addTo", "remove", "move":
             guard let view = body["view"] as? String, views.contains(view),
                   let index = body["index"] as? Int, index >= 0,
                   let revision = body["revision"] as? Int, revision >= 0 else { return }
@@ -217,7 +228,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         default: return
         }
         // 只响应前台的明确操作，自动连播和进度更新不触发触感
-        if ["previous", "next", "favorite", "mode"].contains(type), web.window?.windowScene?.activationState == .foregroundActive {
+        if player.haptics, ["previous", "next", "favorite", "mode"].contains(type), web.window?.windowScene?.activationState == .foregroundActive {
             selectionFeedback.selectionChanged()
         }
         player.send(type, args)

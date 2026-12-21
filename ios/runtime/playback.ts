@@ -26,6 +26,7 @@ import {
   type Accounts,
 } from "./sources";
 
+import { mobileSettings, preferences } from "@shared/defaults/mobile";
 import { Offline } from "./offline";
 
 interface Status {
@@ -47,7 +48,7 @@ type Command =
   | MobileCommand
   | {
       type: "thumbnail";
-      view: Collection | "cards";
+      view: Collection | "cards" | "tasks";
       index: number;
       revision: number;
       request: string;
@@ -78,7 +79,8 @@ function entry(track: Track, originId: string): Entry {
 
 /** 核心持有唯一队列，网络和音频操作提交前均核对代次 */
 export class PlaybackController {
-  private offline = new Offline();
+  private prefs = preferences(restore("preferences", {}));
+  private offline = new Offline(this.prefs, () => this.publish());
   private folderRevision = 0;
   private folders: MobileState["folders"];
   private library = new Library();
@@ -189,6 +191,7 @@ export class PlaybackController {
       ...this.offline.status(e?.track),
       ...accountStatus(),
       ...this.options,
+      preferences: this.prefs,
       ...this.lyrics.state(e),
       sleep: this.sleep,
       requestedQuality: this.requestedQuality,
@@ -545,6 +548,11 @@ export class PlaybackController {
         ? entries[index]?.track
         : result?.list[result.index];
     if (!track) return this.publish();
+    if (type === "downloadRow") return this.offline.enqueue(track, false);
+    if (type === "deleteRow" && view === "downloads") {
+      this.discard();
+      return void this.offline.clean("deleteDownload", track);
+    }
     if (type === "like" || type === "addTo") {
       this.library.collect(track, type === "addTo" ? cmd.name : undefined);
       return this.publish();
@@ -614,6 +622,27 @@ export class PlaybackController {
   /** 系统、锁屏与页面共用同一命令入口 */
   dispatch(cmd: Command) {
     switch (cmd.type) {
+      case "preference": {
+        const { key, value } = cmd;
+        if (
+          !Object.prototype.hasOwnProperty.call(mobileSettings, key) ||
+          !mobileSettings[key].some((item) => item === value) ||
+          this.prefs[key] === value
+        )
+          return;
+        if (key === "cacheLimit" && this.offline.status().transfer) {
+          host.notify(JSON.stringify({ type: "notice", message: "请先暂停下载任务" }));
+          return;
+        }
+        Object.assign(this.prefs, { [key]: value });
+        host.save("preferences", JSON.stringify(this.prefs));
+        if (key === "wifiOnly") return this.offline.reconcile();
+        if (key === "cacheLimit") {
+          this.discard();
+          return void this.offline.clean("trim");
+        }
+        return this.publish();
+      }
       case "layout":
         if (!["classic", "fullCover", "fullLyric", "apple"].includes(cmd.layout)) return;
         this.options.layout = cmd.layout;
@@ -639,11 +668,14 @@ export class PlaybackController {
         const { view, index, revision, request } = cmd;
         const controller = new AbortController();
         this.thumbnails.set(request, controller);
-        const row = view !== "cards" && this.library.selection(view, revision, index);
+        const row =
+          view !== "cards" && view !== "tasks" && this.library.selection(view, revision, index);
         const track =
-          view === "queue" && revision === this.queue.revision
-            ? this.queue.entries[index]?.track
-            : row && row.list[row.index];
+          view === "tasks"
+            ? this.offline.thumbnail(revision, index)
+            : view === "queue" && revision === this.queue.revision
+              ? this.queue.entries[index]?.track
+              : row && row.list[row.index];
         const result =
           view === "cards"
             ? this.library.cardCover(revision, index, controller.signal)
@@ -682,6 +714,7 @@ export class PlaybackController {
         return this.publish();
       case "plugin":
         setPlugin(cmd.id);
+        this.publish();
         this.discard();
         return this.preload();
       case "network":
@@ -689,22 +722,27 @@ export class PlaybackController {
         setNetwork(cmd.cellular);
         this.discard();
         this.preload();
-        return this.publish();
+        return this.offline.reconcile();
+      case "storage":
+        return void this.offline.measure();
+      case "transfer":
+        return this.offline.control(cmd.action, cmd.id);
       case "cancelDownload":
-        this.offline.cancel();
-        return this.publish();
+        return this.offline.control("cancel");
       case "cache":
       case "download":
+        if (this.current && this.current.entryId === cmd.entryId)
+          this.offline.enqueue(this.current.track, cmd.type === "cache");
+        return;
       case "deleteDownload":
       case "clearCache":
         if ("entryId" in cmd && cmd.entryId !== this.current?.entryId) return;
         this.discard();
-        return void this.offline.run(cmd.type, this.current?.track, () => this.publish());
+        return void this.offline.clean(cmd.type, this.current?.track);
       case "configure": {
         const changed = configure(cmd.accounts);
         this.library.invalidate();
         this.lyrics.cancel();
-        this.offline.cancel();
         const source = this.current?.track.source;
         this.discard();
         if (
@@ -720,7 +758,7 @@ export class PlaybackController {
           this.checkpoint();
         }
         this.preload();
-        return this.publish();
+        return this.offline.reconcile(true);
       }
       case "snapshot":
         if (this.sleep && !this.sleep.waitEnd && Date.now() >= this.sleep.deadline)
@@ -741,6 +779,8 @@ export class PlaybackController {
         return void this.library.browse(cmd, this.queue.entries, this.queue.revision, () =>
           this.offline.list(),
         );
+      case "downloadRow":
+      case "deleteRow":
       case "select":
       case "append":
       case "like":

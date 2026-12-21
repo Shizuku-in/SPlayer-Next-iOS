@@ -30,6 +30,7 @@ export const send = api.send;
 /** 仅镜像核心确认的状态，不在页面启动或恢复时重播 */
 export const useMobile = defineStore("mobile", () => {
   const state = shallowRef<MobileState>();
+  const progress = shallowRef<Extract<MobileEvent, { type: "transferProgress" }>>();
   const cover = shallowRef<Extract<MobileEvent, { type: "cover" }>>();
   const current = computed(() => state.value?.current);
   const trackDuration = computed(() => current.value?.duration);
@@ -157,9 +158,19 @@ export const useMobile = defineStore("mobile", () => {
   /** 进度按播放代次过滤，重连使用最新快照重锚插值 */
   function receive(event: MobileEvent) {
     switch (event.type) {
+      case "transferProgress":
+        if (state.value?.tasks?.some((t) => t.id === event.id && t.status === "downloading"))
+          progress.value = event;
+        return;
       case "state": {
         const old = state.value;
         if (old && event.sequence <= old.sequence) return;
+        if (
+          progress.value &&
+          !event.tasks?.some((t) => t.id === progress.value?.id && t.status === "downloading")
+        )
+          progress.value = undefined;
+        if (old && event.tasks?.length > old.tasks?.length) notice(mobile.preferences.queued);
         const changed = event.current?.entryId !== current.value?.entryId;
         if (changed) {
           cover.value = undefined;
@@ -294,6 +305,7 @@ export const useMobile = defineStore("mobile", () => {
 
   return {
     state,
+    progress,
     profile,
     stats,
     manage,

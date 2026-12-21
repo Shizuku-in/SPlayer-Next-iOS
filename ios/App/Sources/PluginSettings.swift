@@ -14,8 +14,22 @@ private struct PluginFile: Codable {
     }
 }
 
+struct PluginSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form { PluginSettings() }
+                .navigationTitle("插件管理")
+                .toolbar { Button("完成") { dismiss() } }
+        }
+    }
+}
+
 struct PluginSettings: View {
     @State private var selecting = false
+    @State private var installed = false
+    @State private var deleting = false
     @State private var name = ""
     @State private var script = ""
     @State private var domains = ""
@@ -33,23 +47,23 @@ struct PluginSettings: View {
                 Button("授权并启用", action: enable)
             }
             if !active.isEmpty {
-                Button("停用并删除插件", role: .destructive) {
-                    do {
-                        if FileManager.default.fileExists(atPath: PluginFile.location.path) {
-                            try FileManager.default.removeItem(at: PluginFile.location)
-                        }
-                        active = ""
-                        name = ""
-                        script = ""
-                        domains = ""
-                        Player.shared.send("plugin", ["id": ""])
-                    } catch { self.error = "无法移除插件" }
+                Button("停用插件") {
+                    active = ""
+                    Player.shared.send("plugin", ["id": ""])
                 }
+            }
+            if installed {
+                Button("删除已安装的插件", role: .destructive) { deleting = true }
+                    .confirmationDialog("删除脚本和域名授权？", isPresented: $deleting) {
+                        Button("删除插件", role: .destructive, action: remove)
+                    }
             }
             if !error.isEmpty { Text(error).foregroundStyle(.red) }
         }
         .onAppear {
-            guard name.isEmpty, !active.isEmpty, let data = try? Data(contentsOf: PluginFile.location),
+            guard name.isEmpty else { return }
+            installed = FileManager.default.fileExists(atPath: PluginFile.location.path)
+            guard installed, let data = try? Data(contentsOf: PluginFile.location),
                   let plugin = try? JSONDecoder().decode(PluginFile.self, from: data) else { return }
             name = plugin.name
             script = plugin.script
@@ -75,6 +89,20 @@ struct PluginSettings: View {
         }
     }
 
+    /// 停用保留脚本，只有显式删除时移除文件和授权
+    private func remove() {
+        do {
+            try FileManager.default.removeItem(at: PluginFile.location)
+            installed = false
+            active = ""
+            name = ""
+            script = ""
+            domains = ""
+            error = ""
+            Player.shared.send("plugin", ["id": ""])
+        } catch { self.error = "无法移除插件" }
+    }
+
     /// 不继承上一个脚本的权限，切换后旧预载立即失效
     private func enable() {
         let allowed = domains.lowercased().split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
@@ -84,6 +112,7 @@ struct PluginSettings: View {
         let plugin = PluginFile(name: name, script: script, domains: allowed)
         do {
             try JSONEncoder().encode(plugin).write(to: PluginFile.location, options: .atomic)
+            installed = true
             active = plugin.id
             Player.shared.send("plugin", ["id": active])
             error = ""

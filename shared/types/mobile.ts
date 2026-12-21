@@ -1,3 +1,4 @@
+import type { MobilePreferences } from "../defaults/mobile";
 import type { Platform } from "./platform";
 import type { Track } from "./player";
 
@@ -74,6 +75,18 @@ export interface MobileTrack extends Pick<Track, "id" | "title" | "duration" | "
   plays?: number;
 }
 
+export interface MobileTransfer {
+  thumbnail?: string;
+  artist: string;
+  id: string;
+  title: string;
+  cache: boolean;
+  status: "queued" | "downloading" | "paused" | "failed" | "waiting";
+}
+export interface MobileStorage {
+  cacheBytes: number;
+  downloadBytes: number;
+}
 export interface MobileState {
   type: "state";
   sequence: number;
@@ -106,6 +119,10 @@ export interface MobileState {
   folders?: { id: string; name: string }[];
   folder: string;
   folderRevision: number;
+  preferences: MobilePreferences;
+  pluginEnabled: boolean;
+  tasks: MobileTransfer[];
+  storage?: MobileStorage;
   transfer?: string;
   downloaded: boolean;
   cached: boolean;
@@ -153,6 +170,7 @@ export interface LibraryOptions {
 }
 
 export type MobileEvent =
+  | { type: "transferProgress"; id: string; bytes: number; total?: number }
   | LyricChoice
   | { type: "managed"; request: string; error?: string; options?: LibraryOptions }
   | MobileState
@@ -164,6 +182,13 @@ export type MobileEvent =
   | { type: "error"; message: string; request?: string };
 
 export type MobileCommand =
+  | {
+      type: "preference";
+      key: keyof MobilePreferences;
+      value: MobilePreferences[keyof MobilePreferences];
+    }
+  | { type: "transfer"; id: string; action: "pause" | "resume" | "cancel" }
+  | { type: "storage" | "plugins" | "servers" }
   | { type: "layout"; layout: MobileLayoutMode }
   | { type: "effects"; effects: MobileEffects }
   | { type: "sleep"; minutes: number; waitEnd: boolean }
@@ -208,7 +233,17 @@ export type MobileCommand =
       restore?: number;
     }
   | {
-      type: "select" | "append" | "playNext" | "appendAll" | "like" | "addTo" | "remove" | "move";
+      type:
+        | "downloadRow"
+        | "deleteRow"
+        | "select"
+        | "append"
+        | "playNext"
+        | "appendAll"
+        | "like"
+        | "addTo"
+        | "remove"
+        | "move";
       index: number;
       revision: number;
       to?: number;

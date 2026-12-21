@@ -1,3 +1,4 @@
+import { mobile } from "../../src/i18n/locales/zh-CN.json";
 import type { MobileCommand, MobileEvent } from "@shared/types/mobile";
 import { PlaybackController } from "../runtime/playback";
 import { audio, tracks } from "./fixtures";
@@ -12,8 +13,8 @@ function postMessage(command: MobileCommand & { page: string }) {
   session = command.page;
   if (command.type === "folder")
     return player.dispatch({ type: "directory", id: "preview", name: "示例目录" });
-  if (command.type === "accounts") {
-    page.splayerReceive?.(session, { type: "error", message: "账号管理需在 iOS 上测试" });
+  if (["accounts", "plugins", "servers"].includes(command.type)) {
+    page.splayerReceive?.(session, { type: "error", message: mobile.preferences.preview });
     return;
   }
   player.dispatch(command);
@@ -22,6 +23,9 @@ function postMessage(command: MobileCommand & { page: string }) {
 Object.assign(window, { webkit: { messageHandlers: { player: { postMessage } } } });
 window.addEventListener("preview", (e) => {
   const event = (e as CustomEvent<MobileEvent>).detail;
+  if (event.type === "state")
+    for (const task of event.tasks)
+      task.thumbnail = tracks.find((song) => song.title === task.title)?.cover;
   if (event.type === "page") {
     if (event.profile) event.profile.avatar = tracks[0].cover;
     for (const row of [...event.tracks, ...(event.home?.recent ?? [])])

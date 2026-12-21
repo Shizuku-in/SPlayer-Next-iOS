@@ -56,18 +56,49 @@ export const host = {
 const lyric =
   "[00:00.00]远方的风\n[00:04.00]山间微光\n[00:08.00]夜空的回声\n[00:12.00]从窗边轻轻落下\n[00:16.00]再听一遍\n[00:20.00]等天亮的时候\n[00:26.00]我们再出发";
 
+// 仅包含离线示例曲库中的固定媒体键，刷新页面后清空
+const files = new Set<string>();
+const bytes = 4194304;
 /** 用静音时钟代替原生音频设备，队列和进度仍走正式控制器 */
-export async function call(method: string, value: number | { path: string; position: number }) {
+export async function call(method: string, value: unknown, signal?: AbortSignal) {
   if (method === "delay")
     return new Promise((resolve) => window.setTimeout(() => resolve(null), Number(value)));
-  if (method === "lookup") return [];
-  if (["download", "deleteDownload", "clearCache"].includes(method)) return;
+  if (method === "lookup") return (value as string[]).filter((k) => files.has(k));
+  if (method === "download") {
+    const { id, key } = value as { id: string; key: string };
+    for (let i = 1; i <= 16; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      signal?.throwIfAborted();
+      host.notify(
+        JSON.stringify({ type: "transferProgress", id, bytes: (bytes * i) / 16, total: bytes }),
+      );
+    }
+    files.add(key);
+    return;
+  }
+  if (method === "deleteDownload") return files.delete(String(value));
+  if (method === "clearCache" || method === "storage") {
+    const cache = [...files].filter((k) => k.startsWith("cache:"));
+    if (method === "storage")
+      return {
+        cacheBytes: cache.length * bytes,
+        downloadBytes: (files.size - cache.length) * bytes,
+      };
+    for (const key of cache.slice(0, Math.max(0, cache.length - Number(value) / bytes)))
+      files.delete(key);
+    return;
+  }
   if (method === "scan") return [...tracks];
   if (method === "prepare") return true;
-  if (method === "load" && typeof value === "object") {
+  if (method === "load") {
+    const { position, path, offline } = value as {
+      position: number;
+      path?: string;
+      offline?: string;
+    };
     audio.generation++;
-    audio.position = value.position;
-    audio.duration = tracks[Number(value.path)].duration;
+    audio.position = position;
+    audio.duration = tracks[Number(path ?? offline?.split(":").at(-1))].duration;
     audio.speed = 1;
     audio.playing = false;
   }
@@ -82,6 +113,7 @@ export async function call(method: string, value: number | { path: string; posit
 
 export const accountStatus = () => ({
   server: "示例曲库",
+  pluginEnabled: false,
   signedIn: { netease: true, qqmusic: false, kugou: false },
   accountRevision: 0,
   quality: "hq",

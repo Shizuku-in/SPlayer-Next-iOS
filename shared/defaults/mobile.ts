@@ -1,0 +1,23 @@
+/** iOS 核心和设置表单共用可选值，首项为新安装及升级时的默认值 */
+export const mobileSettings = {
+  themeMode: ["system", "light", "dark"],
+  showLyricInBar: [true, false],
+  lyricSize: [100, 85, 115, 130],
+  haptics: [true, false],
+  downloadQuality: ["network", "sq", "hq", "lossless", "hi-res"],
+  wifiOnly: [false, true],
+  cacheLimit: [256, 64, 512, 1024],
+} as const;
+export type MobilePreferences = {
+  -readonly [K in keyof typeof mobileSettings]: (typeof mobileSettings)[K][number];
+};
+
+/** 旧版偏好缺项时补默认值，未知字段不进入状态包 */
+export function preferences(input: Partial<MobilePreferences>): MobilePreferences {
+  return Object.fromEntries(
+    Object.entries(mobileSettings).map(([key, values]) => {
+      const value = input[key as keyof MobilePreferences];
+      return [key, values.find((v) => v === value) ?? values[0]];
+    }),
+  ) as MobilePreferences;
+}

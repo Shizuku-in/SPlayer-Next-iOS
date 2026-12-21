@@ -18,6 +18,7 @@ use url::Url;
 
 #[derive(Clone)]
 pub(crate) struct Services {
+    pub notify: super::Notify,
     pub player: Playback,
     pub documents: PathBuf,
     pub plugin_gate: Arc<tokio::sync::Semaphore>,
@@ -346,8 +347,13 @@ impl Services {
                     .filter(|k| self.offline_path(k).is_file())
                     .collect::<Vec<_>>()));
             }
+            "storage" => {
+                let services = self.clone();
+                return tokio::task::spawn_blocking(move || services.storage()).await?;
+            }
             "clearCache" => {
-                self.trim_cache(0)?;
+                let limit: u64 = serde_json::from_str(input)?;
+                self.trim_cache(limit)?;
                 return Ok(Value::Null);
             }
             "deleteDownload" => {

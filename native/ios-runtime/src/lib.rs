@@ -218,6 +218,7 @@ fn run(config: Config, tx: mpsc::Sender<Message>, rx: mpsc::Receiver<Message>) -
     }));
     let folders = files::Folders::new(config.access);
     let services = Services {
+        notify: config.notify.clone(),
         folders: folders.clone(),
         plugin_gate: Arc::new(tokio::sync::Semaphore::new(1)),
         cache: config.cache,

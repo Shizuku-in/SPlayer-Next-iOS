@@ -46,6 +46,8 @@ type Browse = Extract<MobileCommand, { type: "browse" }>;
 export function restore<T>(
   key:
     | "downloads"
+    | "downloadTasks"
+    | "preferences"
     | "queue"
     | "progress"
     | "favorites"

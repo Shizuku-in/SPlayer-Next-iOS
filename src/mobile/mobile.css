@@ -110,7 +110,7 @@ nav {
 .bar {
   height: 56px;
   flex: none;
-  padding: 0 56px 0 22px;
+  padding: 0 12px 0 22px;
 }
 .bar strong {
   letter-spacing: -0.8px;
@@ -597,7 +597,7 @@ nav button:not(.active) {
   position: absolute;
   inset: 0;
   overflow: hidden;
-  font-size: clamp(22px, min(4.444vh, 7.4vw), 42px);
+  font-size: calc(clamp(22px, min(4.444vh, 7.4vw), 42px) * var(--lyric-scale, 1));
   font-weight: 700;
   --lp-color: var(--ink);
   --lp-padding-x: 0px;
@@ -781,7 +781,7 @@ nav button:not(.active) {
   grid-area: 2/2/4/3;
   position: relative;
   margin-inline: 6% 4%;
-  font-size: clamp(20px, 4.444vh, 48px);
+  font-size: calc(clamp(20px, 4.444vh, 48px) * var(--lyric-scale, 1));
 }
 .classic .controls,
 .classic .timeline {
@@ -1085,7 +1085,7 @@ nav button,
   width: min(90%, 800px);
 }
 .reading .lyrics {
-  font-size: clamp(24px, 4.4vh, 48px);
+  font-size: calc(clamp(24px, 4.4vh, 48px) * var(--lyric-scale, 1));
 }
 .apple .handle span {
   width: 56px;

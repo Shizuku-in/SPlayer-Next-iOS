@@ -3,7 +3,7 @@ import Security
 import UniformTypeIdentifiers
 import SwiftUI
 
-struct Server: Codable {
+struct Server: Codable, Identifiable {
     var id = UUID().uuidString
     var mediaRevision = 1
     var name = ""
@@ -25,6 +25,7 @@ struct Accounts: Codable {
     var wifiQuality: String?
     var cellularQuality: String?
     var server: Server?
+    var savedServers: [Server]?
 
     private static var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
@@ -75,8 +76,6 @@ struct Accounts: Codable {
 struct AccountSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var original: Accounts?
-    @State private var server = Server()
-    @State private var enabled = false
     @State private var qm = ""
     @State private var kg = ""
     @State private var report = false
@@ -115,27 +114,13 @@ struct AccountSheet: View {
                     }
                     Text("在资料库的外部目录中选择或重新授权文件夹").foregroundStyle(.secondary)
                 }
-                PluginSettings()
-                Section("流媒体") {
-                    Toggle("连接服务器", isOn: $enabled)
-                    if enabled {
-                        Picker("类型", selection: $server.type) {
-                            ForEach(["Navidrome", "Subsonic", "Jellyfin", "Emby"], id: \.self) {
-                                Text($0).tag($0.lowercased())
-                            }
-                        }
-                        TextField("名称", text: $server.name)
-                        TextField("服务器地址，含协议", text: $server.url).keyboardType(.URL)
-                        TextField("用户名", text: $server.username)
-                        SecureField("密码", text: $server.password)
-                        if server.url.lowercased().hasPrefix("http://") {
-                            Text("HTTP 会明文传输数据，请仅在可信局域网使用").foregroundStyle(.orange)
-                        }
-                    }
+                Section {
+                    NavigationLink("流媒体服务器") { ServerList() }
+                    NavigationLink("LX 音源插件") { Form { PluginSettings() }.navigationTitle("插件管理") }
                 }
                 Section {
                     if !error.isEmpty { Text(error).foregroundStyle(.red) }
-                    Text("凭据保存在本机钥匙串。清空会话或关闭服务器后保存，将移除对应凭据。")
+                    Text("凭据保存在本机钥匙串。清空会话后保存，将移除对应凭据。")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -164,7 +149,6 @@ struct AccountSheet: View {
                     report = saved.report ?? false
                     wifi = saved.wifiQuality ?? "hq"
                     cellular = saved.cellularQuality ?? "sq"
-                    if let existing = saved.server { server = existing; enabled = true }
                 } catch { self.error = "暂时无法读取钥匙串，请解锁后重试" }
             }
         }
@@ -180,25 +164,9 @@ struct AccountSheet: View {
         }
     }
 
-    /// 更换地址或账号时生成新的媒体身份，仅改名称时保留
+    /// 仅保存修改过的会话，保留最新服务器和账号续期结果
     private func save() {
         guard let original else { return }
-        if enabled {
-            server.url = server.url.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let url = URL(string: server.url), let scheme = url.scheme?.lowercased(),
-                  ["https", "http"].contains(scheme), url.host != nil, url.user == nil,
-                  url.password == nil, url.query == nil, url.fragment == nil,
-                  !server.username.isEmpty, !server.password.isEmpty else {
-                error = "请检查服务器地址、用户名和密码"
-                return
-            }
-            if server.name.isEmpty { server.name = server.type.capitalized }
-            if let old = original.server,
-               old.url != server.url || old.type != server.type || old.username != server.username {
-                server.id = UUID().uuidString
-                server.mediaRevision = old.mediaRevision + 1
-            }
-        }
         let value = cookie.trimmingCharacters(in: .whitespacesAndNewlines)
         guard ![value, qm, kg].contains(where: { $0.contains("\n") || $0.contains("\r") || $0.utf8.count > 32768 }) else {
             error = "请检查 Cookie 格式"
@@ -224,7 +192,6 @@ struct AccountSheet: View {
             saved.report = report
             saved.wifiQuality = wifi
             saved.cellularQuality = cellular
-            saved.server = enabled ? server : nil
             try saved.save()
             Player.shared.configureAccounts()
             dismiss()

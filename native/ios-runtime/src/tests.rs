@@ -660,3 +660,85 @@ fn pipewire_directory_revocation() {
     assert_eq!(state["current"]["id"], restored["current"]["id"]);
     assert_eq!(restored["favorite"], true);
 }
+#[test]
+#[ignore = "由 pnpm test:ios 提供本地音源"]
+fn download_queue_restores_and_respects_network() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, rx) = launch(dir.path());
+    send(
+        &host,
+        json!({"type":"preference","key":"themeMode","value":"dark"}),
+    );
+    send(
+        &host,
+        json!({"type":"preference","key":"wifiOnly","value":true}),
+    );
+    send(&host, json!({"type":"network","cellular":true}));
+    send(&host, browse("netease", "排队"));
+    let page = wait_event(&rx, |e| e["type"] == "page");
+    let add = json!({"type":"downloadRow","index":0,"view":"netease","revision":page["revision"]});
+    send(&host, add.clone());
+    let queued = wait_event(&rx, |e| e["tasks"][0]["status"] == "waiting");
+    let id = &queued["tasks"][0]["id"];
+    assert!(id.is_string() && queued["current"].is_null());
+    send(&host, add);
+    send(&host, json!({"type":"snapshot"}));
+    let state = wait_event(&rx, |e| e["type"] == "state");
+    assert_eq!(state["tasks"].as_array().unwrap().len(), 1);
+    drop(host);
+
+    let (host, rx) = launch(dir.path());
+    send(&host, json!({"type":"snapshot"}));
+    let state = receive(&rx);
+    assert_eq!(state["preferences"]["themeMode"], "dark");
+    assert_eq!(state["tasks"][0]["status"], "paused");
+    send(&host, json!({"type":"transfer","action":"resume","id":id}));
+    let progress = wait_event(&rx, |e| e["type"] == "transferProgress");
+    assert_eq!(&progress["id"], id);
+    assert!(progress["bytes"].as_u64().unwrap() > 0);
+    wait_event(&rx, |e| e["tasks"] == json!([]));
+    send(&host, json!({"type":"storage"}));
+    let stats = wait_event(&rx, |e| e["storage"].is_object());
+    assert_eq!(stats["storage"]["downloadBytes"], progress["total"]);
+    assert_eq!(stats["storage"]["cacheBytes"], 0);
+    send(&host, browse("downloads", ""));
+    let page = wait_event(&rx, |e| e["type"] == "page");
+    assert_eq!(page["tracks"][0]["title"], "排队");
+    send(
+        &host,
+        json!({"type":"deleteRow","index":0,"view":"downloads","revision":page["revision"]}),
+    );
+    wait_event(&rx, |e| e["offlineRevision"] == 2);
+    send(&host, json!({"type":"storage"}));
+    assert_eq!(receive(&rx)["storage"]["downloadBytes"], 0);
+}
+
+#[test]
+#[ignore = "使用本地音源验证取链失败、重试和账号切换"]
+fn failed_download_keeps_its_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, rx) = launch(dir.path());
+    // 此曲的内置音源返回另一首的 ID，不允许写入离线文件
+    send(&host, browse("netease", "插件"));
+    let page = receive(&rx);
+    send(
+        &host,
+        json!({"type":"downloadRow","index":0,"view":"netease","revision":page["revision"]}),
+    );
+    let failed = wait_event(&rx, |e| e["tasks"][0]["status"] == "failed");
+    let id = &failed["tasks"][0]["id"];
+    send(&host, json!({"type":"transfer","action":"resume","id":id}));
+    let retry = wait_event(&rx, |e| e["tasks"][0]["status"] == "downloading");
+    assert_eq!(&retry["tasks"][0]["id"], id);
+    send(
+        &host,
+        json!({"type":"configure","accounts":{"scopes":{"netease":"new"}}}),
+    );
+    let changed = wait_event(&rx, |e| e["accountRevision"] == 1);
+    assert_eq!(changed["tasks"], json!([]));
+    send(&host, json!({"type":"transfer","action":"resume","id":id}));
+    send(&host, json!({"type":"storage"}));
+    let stats = wait_event(&rx, |e| e["storage"].is_object());
+    assert_eq!(stats["storage"]["downloadBytes"], 0);
+    assert_eq!(stats["tasks"], json!([]));
+}
