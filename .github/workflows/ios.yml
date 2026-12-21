@@ -9,6 +9,7 @@ on:
       - "ios/**"
       - "src/mobile/**"
       - "src/services/playback.ts"
+      - "src/styles/transitions.css"
       - "src/utils/palette.ts"
       - "src/components/list/songRow.ts"
       - "src/components/ui/**"
@@ -76,7 +77,11 @@ jobs:
           if-no-files-found: error
       - name: Test app launch on iPhone simulator
         run: |
-          device=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))] | last.udid')
+          sdk=$(xcrun --sdk iphonesimulator --show-sdk-version)
+          device=$(xcrun simctl list devices available -j | jq -er --arg os "iOS-${sdk//./-}" '
+            [.devices | to_entries[] | select(.key | endswith($os)) | .value[]
+             | select(.name | startswith("iPhone"))] | first.udid')
+          xcrun simctl bootstatus "$device" -b
           xcodebuild test -project ios/App/SPlayerProbe.xcodeproj -scheme SPlayerProbe \
             -configuration Release -destination "platform=iOS Simulator,id=$device" \
             -derivedDataPath "$PWD/ios/build/iphonesimulator" -parallel-testing-enabled NO
