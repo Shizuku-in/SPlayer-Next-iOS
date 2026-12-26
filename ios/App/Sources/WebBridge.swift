@@ -118,9 +118,18 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         case "accounts": player.showAccounts = true; return
         case "plugins": player.showPlugins = true; return
         case "servers": player.showServers = true; return
+        case "copyLyrics":
+            guard let id = body["entryId"] as? String, id == player.currentID else { return }
+            let text = body["text"] as? String ?? ""
+            let ok = UIApplication.shared.applicationState == .active && !text.isEmpty && text.utf8.count <= 512 * 1024
+            if ok { UIPasteboard.general.string = text }
+            deliver(["type": "lyricCopied", "entryId": id, "ok": ok])
+            return
         case "preference":
             guard let key = body["key"] as? String, let value = body["value"],
                   ["themeMode", "lyricSize", "haptics", "showLyricInBar", "wifiOnly", "cacheLimit", "downloadQuality",
+                   "lyricEngine", "enableOnlineTTMLLyric", "showTranslation", "showRomanization", "showWordRomanization",
+                   "showRuby", "enableBlur", "hidePassedLines", "lyricAlignment", "barLyricMode",
                    "preloadNextTrack", "allowTrialPlay", "skipUnavailable"].contains(key),
                   value is NSNumber || (value as? String).map({ $0.count < 20 }) == true else { return }
             args = ["key": key, "value": value]
@@ -164,7 +173,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
                 guard let request = body["request"] as? String, request.hasPrefix(session + ":"), request.count < 80 else { return }
                 args["request"] = request
                 if type == "lyricSearch" {
-                    guard let source = body["source"] as? String, ["netease", "qqmusic", "kugou"].contains(source),
+                    guard let source = body["source"] as? String, ["netease", "qqmusic", "kugou", "ttml"].contains(source),
                           let query = body["query"] as? String, !query.isEmpty, query.count <= 120 else { return }
                     args["source"] = source
                     args["query"] = query

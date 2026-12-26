@@ -25,7 +25,7 @@ final class Player: ObservableObject {
     @Published var message = ""
     weak var bridge: WebBridge?
     let artwork = Artwork()
-    private var currentID: String?
+    private(set) var currentID: String?
     private var playing = false
     private var loading = false
     private var active = true

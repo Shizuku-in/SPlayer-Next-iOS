@@ -3,6 +3,7 @@ import { isPlatform } from "@shared/types/platform";
 import { LyricMatch } from "./lyricMatch";
 import type {
   MobileSleep,
+  MobileLyric,
   MobileLayoutMode,
   MobileQuality,
   MobileEffects,
@@ -40,7 +41,7 @@ interface Status {
   duration: number;
   rate: number;
   channels: number;
-  lyric?: string;
+  lyric?: MobileLyric;
 }
 interface StoredQueue {
   entries: Entry[];
@@ -127,7 +128,7 @@ export class PlaybackController {
   private failures = 0;
   private skipping = false;
   private early?: { type: string; generation: number; position: number; reason: string };
-  private lyrics = new LyricMatch();
+  private lyrics = new LyricMatch(this.prefs);
   private requestedQuality?: MobileQuality;
   private switching = false;
   private sleep?: MobileSleep;
@@ -372,7 +373,7 @@ export class PlaybackController {
   }
 
   /** 缩略图只进入原生缓存，歌词可以在界面重新订阅后重发 */
-  private metadata(e: Entry, local?: string) {
+  private metadata(e: Entry, local?: MobileLyric) {
     const signal = this.active.signal;
     void this.lyrics.load(e, local);
     void fetchCover(e.track, signal)
@@ -784,6 +785,10 @@ export class PlaybackController {
         if (key === "preloadNextTrack" || key === "allowTrialPlay") {
           this.discard();
           this.preload();
+        }
+        if (key === "enableOnlineTTMLLyric") {
+          this.lyrics.cancel();
+          if (this.current && this.loaded) void this.lyrics.load(this.current);
         }
         if (key === "wifiOnly") return this.offline.reconcile();
         if (key === "cacheLimit") {

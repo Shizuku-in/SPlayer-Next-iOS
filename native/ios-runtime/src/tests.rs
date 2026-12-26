@@ -422,6 +422,7 @@ fn pipewire_queue_and_interruption_intent() {
     std::fs::copy(&tone, dir.path().join("a.wav")).unwrap();
     std::fs::rename(tone, dir.path().join("b.wav")).unwrap();
     std::fs::write(dir.path().join("a.lrc"), "[00:00.00]测试歌词").unwrap();
+    std::fs::write(dir.path().join("a.ttml"), "<tt><body>").unwrap();
     let (host, rx) = launch(dir.path());
     send(
         &host,
@@ -436,7 +437,8 @@ fn pipewire_queue_and_interruption_intent() {
         json!({"type":"select","view":"local","index":0,"revision":page["revision"]}),
     );
     let lyric = wait_event(&rx, |e| e["type"] == "lyric");
-    assert_eq!(lyric["text"], "[00:00.00]测试歌词");
+    assert_eq!(lyric["text"], "<tt><body>");
+    assert_eq!(lyric["fallback"], "[00:00.00]测试歌词");
     let playing = || wait_event(&rx, |e| e["playing"] == true);
     let state = || wait_event(&rx, |e| e["type"] == "state" && e["loading"] == false);
     let first = playing();
@@ -680,7 +682,10 @@ fn pipewire_player_tools() {
         wait_event(&rx, |e| e["request"] == "choice")
     };
     assert!(choose("lyricApply")["error"].is_string());
-    assert_eq!(choose("lyricPreview")["text"], "[00:00.00]在线歌词");
+    let preview = choose("lyricPreview");
+    assert_eq!(preview["text"], "[00:00.00]在线歌词");
+    assert_eq!(preview["translation"], "[00:00.00]翻译");
+    assert_eq!(preview["romaji"], "[00:00.00]音译");
     assert!(choose("lyricApply")["error"].is_null());
     send(&host, json!({"type":"offset","entryId":id,"offsetMs":-500}));
     let offset = wait_event(&rx, |e| e["offsetMs"] == -500);
@@ -721,6 +726,77 @@ fn pipewire_player_tools() {
         wait_event(&rx, |e| e["type"] == "lyric" && e["text"] != "")["text"],
         "[00:00.00]在线歌词"
     );
+}
+
+/// 开关约束自动取词和手动查询，关闭时恢复平台歌词，持久化仅包含手动选择
+#[test]
+#[ignore = "使用隔离音频输出和本机 HTTP 协议服务"]
+fn pipewire_ttml_matching() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, rx) = launch(dir.path());
+    send(
+        &host,
+        json!({"type":"configure","accounts":{"cookie":"MUSIC_U=fixture-only"}}),
+    );
+    wait_event(&rx, |e| e["type"] == "state");
+    let playing = select_first(&host, &rx, "netease", "原曲");
+    let id = &playing["current"]["entryId"];
+    send(&host, json!({"type":"pause"}));
+    wait_event(&rx, |e| e["playing"] == false);
+    let search = || {
+        send(
+            &host,
+            json!({"type":"lyricSearch","entryId":id,"source":"ttml","query":"示例","request":"search"}),
+        );
+        wait_event(&rx, |e| e["request"] == "search")
+    };
+    let online = |enabled: bool| {
+        send(
+            &host,
+            json!({"type":"preference","key":"enableOnlineTTMLLyric","value":enabled}),
+        );
+        wait_event(&rx, |e| {
+            e["preferences"]["enableOnlineTTMLLyric"] == enabled
+        })
+    };
+    assert!(search()["error"].is_string());
+    online(true);
+    let auto = wait_event(&rx, |e| e["ttml"].is_string());
+    assert_eq!(auto["text"], "[00:00.00]在线歌词");
+    assert!(auto["ttml"].as_str().unwrap().contains("自动匹配"));
+    assert_eq!(search()["items"][0]["title"], "手动候选");
+    let choose = |action: &str| {
+        send(
+            &host,
+            json!({"type":action,"entryId":id,"index":0,"request":"choice","search":"search"}),
+        );
+        wait_event(&rx, |e| e["request"] == "choice")
+    };
+    assert!(choose("lyricPreview")["text"]
+        .as_str()
+        .unwrap()
+        .contains("手动匹配"));
+    assert!(choose("lyricApply")["error"].is_null());
+    send(&host, json!({"type":"snapshot"}));
+    let snapshot = wait_event(&rx, |e| e["type"] == "state");
+    assert_eq!(snapshot["match"], "TTML · 手动候选");
+    let lyric = wait_event(&rx, |e| e["type"] == "lyric");
+    assert!(lyric["text"].as_str().unwrap().contains("手动匹配"));
+    assert!(online(false)["match"].is_null());
+    let restored = wait_event(&rx, |e| e["type"] == "lyric");
+    assert_eq!(restored["text"], "[00:00.00]在线歌词");
+    assert!(restored["ttml"].is_null());
+    drop(host);
+    let db = Connection::open(dir.path().join("library.db")).unwrap();
+    let pref: String = db
+        .query_row(
+            "SELECT value FROM ios_state WHERE key='lyricPreferences'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(pref.contains("手动候选"));
+    assert!(!pref.contains("<tt"));
 }
 
 #[test]

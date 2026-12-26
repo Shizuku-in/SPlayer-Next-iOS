@@ -65,7 +65,11 @@ if (process.argv.includes("--dev")) {
         resolveId(id, importer) {
           if (
             importer?.startsWith(normalizePath(path.join(root, "ios/runtime")) + "/") &&
-            (id === "./host" || id === "./sources" || id === "./catalog" || id === "./personal")
+            (id === "./host" ||
+              id === "./sources" ||
+              id === "./ttml" ||
+              id === "./catalog" ||
+              id === "./personal")
           )
             return normalizePath(path.join(root, "ios/preview/fixtures.ts"));
           return null;

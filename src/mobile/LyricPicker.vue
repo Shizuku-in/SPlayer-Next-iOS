@@ -1,12 +1,9 @@
 <script setup lang="ts">
-import { parseLyric, detectFormat } from "lyric-kit";
-import {
-  ALL_PLATFORMS,
-  PLATFORM_SHORT_NAME,
-  isPlatform,
-  type Platform,
-} from "@shared/types/platform";
-import type { MobileTrack } from "@shared/types/mobile";
+import LyricPreview from "@/components/player/Lyrics/LyricPreview.vue";
+import { parseMobileLyric } from "./lyric";
+import type { LyricMatchSource } from "@shared/types/lyrics";
+import { ALL_PLATFORMS, PLATFORM_SHORT_NAME, isPlatform } from "@shared/types/platform";
+import type { LyricChoice } from "@shared/types/mobile";
 import { player, mobile, common } from "@/i18n/locales/zh-CN.json";
 import { api } from "../../ios/bridge";
 import { send, time, useMobile } from "./store";
@@ -15,35 +12,32 @@ const emit = defineEmits<{ close: [] }>();
 const t = player.lyricMatch;
 const entryId = m.current!.entryId!;
 const query = ref(m.current!.title.slice(0, 120));
-const source = ref<Platform>(isPlatform(m.current?.source) ? m.current.source : "netease");
-const tabs = ALL_PLATFORMS.map((key) => ({ key, label: PLATFORM_SHORT_NAME[key] }));
-const results = shallowRef<MobileTrack[]>();
+const source = ref<LyricMatchSource>(isPlatform(m.current?.source) ? m.current.source : "netease");
+const tabs = computed(() => [
+  ...ALL_PLATFORMS.map((key) => ({ key, label: PLATFORM_SHORT_NAME[key] })),
+  ...(m.state?.preferences.enableOnlineTTMLLyric ? [{ key: "ttml", label: "TTML" }] : []),
+]);
+const results = shallowRef<LyricChoice["items"]>();
 const index = ref(-1);
-const text = ref("");
+const preview = shallowRef<ReturnType<typeof parseMobileLyric>>();
+const prefs = computed(() => m.state!.preferences);
 const busy = ref(false);
 const error = ref("");
 const offset = computed(() => m.state?.offsetMs ?? 0);
 let request = "";
 let search = "";
-const preview = computed(() => {
-  if (!text.value) return "";
-  try {
-    const { lines } = parseLyric(text.value, { format: detectFormat(text.value) });
-    return (
-      lines.map((line) => line.words.map((word) => word.word).join("")).join("\n") || text.value
-    );
-  } catch {
-    return text.value;
-  }
-});
 const off = api.subscribe((event) => {
   if (event.type !== "lyricChoice" || event.request !== request || event.entryId !== entryId)
     return;
   busy.value = false;
   if (event.error) error.value = event.error;
   else if (event.items) results.value = event.items;
-  else if (event.text) text.value = event.text;
-  else emit("close");
+  else if (event.text) {
+    const result = parseMobileLyric({ ...event, text: event.text });
+    if (!result.text || (source.value === "ttml" && result.parsed?.format !== "ttml"))
+      error.value = t.noLyric;
+    else preview.value = result;
+  } else emit("close");
 });
 onUnmounted(() => {
   off();
@@ -51,10 +45,16 @@ onUnmounted(() => {
 });
 /** 只在用户主动搜索时发送关键词，预览和确认绑定这次搜索 */
 function find() {
-  if (!query.value.trim()) return;
   index.value = -1;
   results.value = undefined;
-  text.value = error.value = "";
+  preview.value = undefined;
+  error.value = "";
+  if (!query.value.trim()) {
+    request = "";
+    busy.value = false;
+    send({ type: "lyricCancel", entryId });
+    return;
+  }
   request = search = api.request(crypto.getRandomValues(new Uint32Array(1))[0]);
   busy.value = true;
   send({ type: "lyricSearch", request, source: source.value, entryId, query: query.value.trim() });
@@ -63,7 +63,7 @@ function find() {
 function choose(i: number, apply = false) {
   index.value = i;
   request = api.request(crypto.getRandomValues(new Uint32Array(1))[0]);
-  if (!apply) text.value = "";
+  if (!apply) preview.value = undefined;
   error.value = "";
   busy.value = true;
   send({ type: apply ? "lyricApply" : "lyricPreview", request, search, entryId, index: i });
@@ -136,7 +136,7 @@ function adjust(value: number) {
       round
       :tabs="tabs"
       @update:model-value="
-        source = $event as Platform;
+        source = $event as LyricMatchSource;
         find();
       "
     />
@@ -146,16 +146,17 @@ function adjust(value: number) {
     </form>
     <p v-if="error" role="alert">{{ error }}</p>
     <SLoading v-if="busy" class="size-7 mx-auto" />
-    <template v-if="text">
-      <div class="flex justify-between items-center">
+    <template v-if="preview">
+      <div class="flex justify-between items-center gap-2">
         <button
+          class="min-w-0!"
           @click="
-            text = '';
+            preview = undefined;
             index = -1;
           "
         >
           <IconLucideChevronLeft />
-          {{ results?.[index].title }}
+          <span class="truncate">{{ results?.[index].title }}</span>
         </button>
         <SButton
           type="cover"
@@ -167,7 +168,20 @@ function adjust(value: number) {
           {{ t.apply }}
         </SButton>
       </div>
-      <p class="whitespace-pre-line text-center leading-8">{{ preview }}</p>
+      <LyricPreview
+        v-if="preview.parsed"
+        class="flex-none! max-h-[30dvh] wrap-anywhere"
+        :lines="preview.parsed.lines"
+        :offset-ms="offset"
+        :position="m.position"
+        :playing="m.state!.playing"
+        :show-translation="prefs.showTranslation"
+        :show-romanization="prefs.showRomanization"
+        :show-word-romanization="prefs.showWordRomanization"
+      />
+      <p v-else class="whitespace-pre-line text-center leading-8 wrap-anywhere">
+        {{ preview.text }}
+      </p>
     </template>
     <template v-else-if="results">
       <p v-if="!results.length">{{ t.noResults }}</p>
@@ -182,7 +196,7 @@ function adjust(value: number) {
           <b>{{ item.title }}</b>
           <small>{{ item.artist }}</small>
         </span>
-        <small>{{ time(item.duration) }}</small>
+        <small v-if="item.duration">{{ time(item.duration) }}</small>
         <IconLucideChevronRight />
       </button>
     </template>

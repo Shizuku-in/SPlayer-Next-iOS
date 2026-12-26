@@ -151,7 +151,37 @@ const server = createServer(async (request, response) => {
   } else if (remote.pathname.endsWith("/Items/a")) {
     response.end(JSON.stringify({ Id: "a", MediaSources: [{ Id: "media-1" }] }));
   } else if (remote.pathname === "/eapi/song/lyric/v1") {
-    response.end(JSON.stringify({ code: 200, lrc: { lyric: "[00:00.00]在线歌词" } }));
+    response.end(
+      JSON.stringify({
+        code: 200,
+        lrc: { lyric: "[00:00.00]在线歌词" },
+        tlyric: { lyric: "[00:00.00]翻译" },
+        romalrc: { lyric: "[00:00.00]音译" },
+      }),
+    );
+  } else if (
+    remote.pathname.startsWith("/v1/lyrics/") &&
+    !request.headers.cookie &&
+    !request.headers.authorization
+  ) {
+    const params = remote.searchParams;
+    if (remote.pathname === "/v1/lyrics/search" && params.get("q") === "示例") {
+      response.end(
+        JSON.stringify({
+          data: { items: [{ id: 17, musicNames: ["手动候选"], artistNames: ["歌手"] }] },
+        }),
+      );
+    } else if (
+      remote.pathname === "/v1/lyrics/get" &&
+      (params.get("id") === "17" || params.get("ncmMusicId") === "42")
+    ) {
+      const label = params.has("id") ? "手动匹配" : "自动匹配";
+      const lyrics = `<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="0s" end="1s">${label}</p></div></body></tt>`;
+      response.end(JSON.stringify({ data: { lyrics } }));
+    } else {
+      response.statusCode = 404;
+      response.end();
+    }
   } else if (remote.pathname === "/rest/getAlbumList2") {
     const album =
       remote.searchParams.get("offset") === "0" ? [{ id: "private-id", name: "服务器专辑" }] : [];

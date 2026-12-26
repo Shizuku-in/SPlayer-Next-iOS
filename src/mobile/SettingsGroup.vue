@@ -14,6 +14,19 @@ defineProps<{ title: string }>();
   </section>
 </template>
 <style scoped>
+.rows :deep(.setting [role="switch"]) {
+  justify-content: flex-start;
+  min-width: 40px;
+  min-height: 22px;
+}
+.rows :deep(.setting small) {
+  display: block;
+  white-space: normal;
+  margin-top: 3px;
+  font-size: 14px;
+  color: rgb(var(--s-on-surface-variant) / 0.7);
+  line-height: 1.45;
+}
 h3 {
   margin-top: 0;
 }

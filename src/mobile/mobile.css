@@ -630,6 +630,13 @@ nav button:not(.active) {
   -webkit-mask: linear-gradient(transparent, #fffb 5%, #fff 10%, #fff 75%, #fffb 85%, transparent);
   mask: linear-gradient(transparent, #fffb 5%, #fff 10%, #fff 75%, #fffb 85%, transparent);
 }
+/* AMLL 已移除可视区域外的行，WebKit 再跳过测量会把多语行暂算为 40px */
+.lyrics [data-amll-role="line"] {
+  content-visibility: visible;
+}
+.lyrics .amll-lyric-player {
+  --lyric-line-padding-x: 0.35em;
+}
 .still {
   overflow: auto;
   height: 100%;

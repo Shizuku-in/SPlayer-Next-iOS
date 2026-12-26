@@ -2,6 +2,7 @@
 import { useSettingsStore } from "@/stores/settings";
 import { useMediaStore } from "@/stores/media";
 import { useThemeStore } from "@/stores/theme";
+import { useLyricSelection } from "@/composables/useLyricSelection";
 import { useCopyText } from "@/composables/useCopyText";
 import { toast } from "@/composables/useToast";
 import { createLyricPoster } from "@/utils/lyric/poster";
@@ -16,95 +17,37 @@ const theme = useThemeStore();
 const settings = useSettingsStore();
 const { copy } = useCopyText();
 
-/** 复制内容过滤项 */
-type CopyFilter = "translation" | "romaji" | "emptyLine" | "songName" | "artist";
-
-/** 选中的过滤项（默认开启翻译/音译/歌名/歌手，空行默认关闭） */
-const selectedFilters = ref<CopyFilter[]>(["translation", "romaji", "songName", "artist"]);
-
-/** 选中的歌词行索引 */
-const selectedLines = ref<number[]>([]);
-
-/** 展示用歌词行 */
-const displayLyrics = computed(() =>
-  media.parsedLyric
-    .filter((line) => !line.isBG)
-    .map((line, index) => ({
-      index,
-      language: line.language,
-      text: line.words.map((word) => word.word).join(""),
-      translation: line.translatedLyric || "",
-      romaji: line.romanLyric || line.words.map((word) => word.romanWord ?? "").join(""),
-      duet: line.isDuet,
-    })),
+const {
+  displayLyrics,
+  selectedFilters,
+  selectedLines,
+  showTranslation,
+  showRomaji,
+  suffix,
+  pickedSet,
+  isAllSelected,
+  toggleLine,
+  selectAll,
+  invertSelection,
+  formatSelection,
+} = useLyricSelection(
+  () => media.parsedLyric,
+  () =>
+    media.track
+      ? { title: media.track.title, artist: media.track.artists.map((a) => a.name).join(" / ") }
+      : undefined,
 );
 
-const showTranslation = computed(() => selectedFilters.value.includes("translation"));
-const showRomaji = computed(() => selectedFilters.value.includes("romaji"));
-
-/** 歌名 / 歌手后缀 */
-const suffix = computed(() => {
-  const withSongName = selectedFilters.value.includes("songName");
-  const withArtist = selectedFilters.value.includes("artist");
-  const track = media.track;
-  if ((!withSongName && !withArtist) || !track) return "";
-  const songName = track.title;
-  const artistName = track.artists.map((artist) => artist.name).join(" / ");
-  if (withSongName && withArtist) return `——《${songName}》 - ${artistName}`;
-  if (withSongName) return `——《${songName}》`;
-  return `—— ${artistName}`;
-});
-
-/** 已选行集合，加速勾选判断 */
-const pickedSet = computed(() => new Set(selectedLines.value));
-
-const isAllSelected = computed(
-  () => displayLyrics.value.length > 0 && selectedLines.value.length === displayLyrics.value.length,
-);
-
-/** 打开时默认全选 */
 watch(
   () => props.open,
   (open) => {
-    if (open) selectedLines.value = displayLyrics.value.map((line) => line.index);
+    if (open) selectAll(true);
   },
 );
 
-/** 勾选 / 取消某一行 */
-const toggleLine = (index: number, checked: boolean): void => {
-  if (!checked) {
-    selectedLines.value = selectedLines.value.filter((item) => item !== index);
-  } else if (!selectedLines.value.includes(index)) {
-    selectedLines.value = [...selectedLines.value, index];
-  }
-};
-
-const toggleSelectAll = (): void => {
-  selectedLines.value = isAllSelected.value ? [] : displayLyrics.value.map((line) => line.index);
-};
-
-/** 反选 */
-const invertSelection = (): void => {
-  const picked = pickedSet.value;
-  selectedLines.value = displayLyrics.value
-    .map((line) => line.index)
-    .filter((index) => !picked.has(index));
-};
-
-/** 复制歌词 */
+/** 复制所选歌词和署名 */
 const handleCopy = async (): Promise<void> => {
-  const separator = selectedFilters.value.includes("emptyLine") ? "\n\n" : "\n";
-  let content = displayLyrics.value
-    .filter((line) => pickedSet.value.has(line.index))
-    .map((line) => {
-      const parts = [line.text];
-      if (showTranslation.value && line.translation) parts.push(line.translation);
-      if (showRomaji.value && line.romaji) parts.push(line.romaji);
-      return parts.filter(Boolean).join("\n");
-    })
-    .filter(Boolean)
-    .join(separator);
-  if (suffix.value) content += `${separator}${suffix.value}`;
+  const content = formatSelection();
   if (!content) {
     toast.warning(t("player.copyLyric.empty"));
     return;
@@ -225,7 +168,7 @@ const handleExport = async (): Promise<void> => {
       <span class="mr-auto text-xs text-on-surface/50 tabular-nums">
         {{ t("player.copyLyric.selected", { n: selectedLines.length }) }}
       </span>
-      <SButton variant="secondary" @click="toggleSelectAll">
+      <SButton variant="secondary" @click="selectAll(!isAllSelected)">
         {{ isAllSelected ? t("player.copyLyric.deselectAll") : t("player.copyLyric.selectAll") }}
       </SButton>
       <SButton variant="secondary" @click="invertSelection">

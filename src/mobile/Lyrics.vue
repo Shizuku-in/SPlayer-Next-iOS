@@ -1,19 +1,43 @@
 <script setup lang="ts">
+import AMLLLyrics from "@/components/player/Lyrics/AMLLLyrics.vue";
 import DefaultLyrics from "@/components/player/Lyrics/DefaultLyrics.vue";
 import { usePlaybackTime } from "@/composables/usePlaybackTime";
 import { getCurrentTime } from "@/services/playback";
+import { amllDefaults } from "@/utils/lyric/amll";
 import { send, useMobile } from "./store";
 
 const m = useMobile();
-const renderer = ref<InstanceType<typeof DefaultLyrics>>();
+const renderer =
+  shallowRef<Pick<InstanceType<typeof DefaultLyrics>, "setCurrentTime" | "freeze" | "resume">>();
 const visibility = useDocumentVisibility();
 const reduced = usePreferredReducedMotion();
 // 跨横屏高度断点后重新测量，避免物理引擎沿用旧的行高与锚点
 const short = useMediaQuery("(max-height: 560px)");
 const still = ref<HTMLElement>();
 const spring = { mass: 0.9, damping: 15, stiffness: 90 };
+const prefs = computed(() => m.state!.preferences);
 const offset = computed(() => m.state?.offsetMs ?? 0);
+const display = computed(() => {
+  const {
+    showTranslation,
+    showRomanization,
+    showWordRomanization,
+    showRuby,
+    enableBlur,
+    hidePassedLines,
+  } = prefs.value;
+  return {
+    showTranslation,
+    showRomanization,
+    showWordRomanization,
+    showRuby,
+    enableBlur,
+    hidePassedLines,
+    playing: m.state?.playing,
+  };
+});
 const clock = usePlaybackTime((ms) => renderer.value?.setCurrentTime(ms + offset.value));
+
 /** 行时间已含显示偏移，点击时逆向换算到音频时间 */
 function jump(ms: number) {
   send({
@@ -29,19 +53,28 @@ function sync() {
     renderer.value?.freeze();
     return;
   }
-  renderer.value.setCurrentTime(getCurrentTime() + offset.value);
   renderer.value.resume();
+  renderer.value.setCurrentTime(getCurrentTime() + offset.value, true);
   if (m.state?.playing) clock.start();
   else clock.stop();
 }
 
-watch([renderer, offset, visibility, () => m.player, () => m.state?.playing], sync, {
-  flush: "post",
-});
+watch(
+  [renderer, offset, visibility, () => m.player, () => m.state?.playing, () => m.state?.generation],
+  sync,
+  {
+    flush: "post",
+  },
+);
 watch(
   () => m.position,
-  () => {
-    if (!m.state?.playing) renderer.value?.setCurrentTime(getCurrentTime() + offset.value);
+  (time, old) => {
+    if (
+      (!m.state?.playing || Math.abs(time - old) > 1000) &&
+      m.player &&
+      visibility.value === "visible"
+    )
+      renderer.value?.setCurrentTime(getCurrentTime() + offset.value, true);
   },
 );
 
@@ -61,12 +94,52 @@ watchPostEffect(() => {
         v-for="(line, i) in m.parsed.lines"
         :key="i"
         :aria-current="i === m.lyricIndex"
+        :style="{
+          textAlign:
+            prefs.lyricAlignment === 'auto'
+              ? line.isDuet
+                ? 'right'
+                : 'left'
+              : prefs.lyricAlignment,
+          visibility: prefs.hidePassedLines && i < m.lyricIndex ? 'hidden' : undefined,
+        }"
         @click="jump(line.startTime)"
       >
-        {{ line.words.map((word) => word.word).join("") }}
-        <span v-if="line.translatedLyric">{{ line.translatedLyric }}</span>
+        <template v-for="(word, j) in line.words" :key="j">
+          <ruby v-if="prefs.showRuby && word.ruby?.length">
+            {{ word.word }}
+            <rt>{{ word.ruby.map((r) => r.word).join("") }}</rt>
+          </ruby>
+          <ruby v-else-if="prefs.showWordRomanization && word.romanWord">
+            {{ word.word }}
+            <rt>{{ word.romanWord }}</rt>
+          </ruby>
+          <template v-else>{{ word.word }}</template>
+        </template>
+        <span v-if="prefs.showTranslation && line.translatedLyric">{{ line.translatedLyric }}</span>
+        <span
+          v-if="
+            prefs.showRomanization &&
+            line.romanLyric &&
+            !(prefs.showWordRomanization && line.words.some((w) => w.romanWord))
+          "
+        >
+          {{ line.romanLyric }}
+        </span>
       </button>
     </div>
+    <AMLLLyrics
+      v-else-if="prefs.lyricEngine === 'amll'"
+      :key="short ? 'amll-short' : 'amll'"
+      ref="renderer"
+      :lyric-lines="m.parsed.lines"
+      :initial-time="getCurrentTime() + offset"
+      :tuning="amllDefaults"
+      :offset-ms="offset"
+      v-bind="display"
+      @seek="jump"
+      @ready="sync"
+    />
     <DefaultLyrics
       v-else
       :key="Number(short)"
@@ -74,9 +147,9 @@ watchPostEffect(() => {
       class="lines"
       :lyric-lines="m.parsed.lines"
       :initial-time="getCurrentTime() + offset"
-      :playing="m.state?.playing"
+      :alignment="prefs.lyricAlignment"
       :spring-config="spring"
-      show-ruby
+      v-bind="display"
       @seek="jump"
       @ready="sync"
     />

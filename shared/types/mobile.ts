@@ -1,6 +1,7 @@
 import type { MobilePreferences } from "../defaults/mobile";
 import type { Platform } from "./platform";
 import type { Track } from "./player";
+import type { LyricMatchSource } from "./lyrics";
 
 export type MobileLayoutMode = "classic" | "fullCover" | "fullLyric" | "apple";
 export interface MobileEffects {
@@ -16,12 +17,20 @@ export interface MobileSleep {
   deadline: number;
   waitEnd: boolean;
 }
-export type LyricChoice = {
+/** 核心只传原始文本，歌词与逐字时间在页面统一解析 */
+export interface MobileLyric {
+  text: string;
+  translation?: string;
+  romaji?: string;
+  fallback?: string;
+  ttml?: string;
+}
+
+export type LyricChoice = Partial<MobileLyric> & {
   type: "lyricChoice";
   entryId: string;
   request: string;
-  items?: MobileTrack[];
-  text?: string;
+  items?: Pick<MobileTrack, "id" | "title" | "artist" | "duration">[];
   error?: string;
 };
 export type MobileMode = "list" | "one" | "shuffle";
@@ -194,7 +203,8 @@ export type MobileEvent =
   | MobilePage
   | { type: "notice"; message: string }
   | { type: "position"; generation: number; position: number }
-  | { type: "lyric"; entryId: string; text: string }
+  | ({ type: "lyric"; entryId: string } & MobileLyric)
+  | { type: "lyricCopied"; entryId: string; ok: boolean }
   | { type: "cover"; entryId: string; url: string; sample: string }
   | { type: "error"; message: string; request?: string };
 
@@ -225,7 +235,14 @@ export type MobileCommand =
   | { type: "sleep"; minutes: number; waitEnd: boolean }
   | { type: "quality"; entryId: string; quality: MobileQuality }
   | { type: "offset"; entryId: string; offsetMs: number }
-  | { type: "lyricSearch"; entryId: string; request: string; query: string; source: Platform }
+  | { type: "copyLyrics"; entryId: string; text: string }
+  | {
+      type: "lyricSearch";
+      entryId: string;
+      request: string;
+      query: string;
+      source: LyricMatchSource;
+    }
   | {
       type: "lyricPreview" | "lyricApply";
       entryId: string;

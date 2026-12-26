@@ -16,6 +16,9 @@ const motion = usePreferredReducedMotion();
           m.state?.playing && m.state.preferences?.showLyricInBar !== false ? m.lyricIndex : -1
         "
         :active="!m.player && motion !== 'reduce'"
+        :word-timed="m.parsed?.wordTimed && motion !== 'reduce'"
+        :offset="m.state?.offsetMs"
+        :mode="m.state?.preferences.barLyricMode"
       >
         <small key="artist">
           {{ m.state?.loading ? "载入中…" : m.current.artist || m.current.album || "本地音乐" }}

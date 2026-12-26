@@ -1,15 +1,12 @@
 import { computed, ref, shallowRef } from "vue";
-import {
-  clampLastLineEnd,
-  detectFormat,
-  findLyricIndex,
-  normalizeLyricLines,
-  parseLyric,
-} from "lyric-kit";
+import { findLyricIndex } from "lyric-kit";
+import { parseMobileLyric } from "./lyric";
+import type { MobilePreferences } from "@shared/defaults/mobile";
 import { defineStore } from "pinia";
 import type {
   Collection,
   MobileCommand,
+  MobileLyric,
   MobileEvent,
   MobileState,
   MobileTrack,
@@ -23,11 +20,20 @@ import type {
   SearchKind,
 } from "@shared/types/mobile";
 
-import { mobile } from "@/i18n/locales/zh-CN.json";
+import { common, mobile } from "@/i18n/locales/zh-CN.json";
 import { api } from "../../ios/bridge";
 import { setPlaying, setDuration, setSpeed, setCurrentTime } from "@/services/playback";
 
 export const send = api.send;
+
+/** 设置页与播放页共用核心确认的偏好，不在页面预写状态 */
+export function changePreference<K extends keyof MobilePreferences>(
+  key: K,
+  value: MobilePreferences[K],
+) {
+  send({ type: "preference", key, value });
+}
+
 /** 仅镜像核心确认的状态，不在页面启动或恢复时重播 */
 export const useMobile = defineStore("mobile", () => {
   const state = shallowRef<MobileState>();
@@ -35,25 +41,10 @@ export const useMobile = defineStore("mobile", () => {
   const cover = shallowRef<Extract<MobileEvent, { type: "cover" }>>();
   const current = computed(() => state.value?.current);
   const trackDuration = computed(() => current.value?.duration);
-  const lyric = ref("");
-  // 播放栏与全屏共用一次解析，未识别的纯文本仍可阅读
-  const parsed = computed(() => {
-    if (!lyric.value) return null;
-    try {
-      const format = detectFormat(lyric.value);
-      const { lines } = parseLyric(lyric.value, {
-        format,
-        detectBackground: true,
-        preferredLang: "zh-CN",
-        cleanKangxi: true,
-      });
-      if (!lines.length) return null;
-      normalizeLyricLines(lines);
-      return { lines: clampLastLineEnd(lines, trackDuration.value), format };
-    } catch {
-      return null;
-    }
-  });
+  const payload = shallowRef<MobileLyric>();
+  const lyrics = computed(() => parseMobileLyric(payload.value, trackDuration.value));
+  const lyric = computed(() => lyrics.value.text);
+  const parsed = computed(() => lyrics.value.parsed);
   const view = ref<Collection>("home");
   const target = shallowRef<MobileTarget>();
   const header = shallowRef<MobileCard>();
@@ -236,7 +227,7 @@ export const useMobile = defineStore("mobile", () => {
         const changed = event.current?.entryId !== current.value?.entryId;
         if (changed) {
           cover.value = undefined;
-          lyric.value = "";
+          payload.value = undefined;
         }
         if (!changed && event.current && old?.favorite !== event.favorite) {
           const current = event.current;
@@ -278,7 +269,11 @@ export const useMobile = defineStore("mobile", () => {
           position.value = setCurrentTime(event.position);
         return;
       case "lyric":
-        if (event.entryId === current.value?.entryId) lyric.value = event.text;
+        if (event.entryId === current.value?.entryId) payload.value = event;
+        return;
+      case "lyricCopied":
+        if (event.entryId === current.value?.entryId)
+          notice(event.ok ? common.copied : common.copyFailed);
         return;
       case "cover":
         if (event.entryId === current.value?.entryId) cover.value = event;

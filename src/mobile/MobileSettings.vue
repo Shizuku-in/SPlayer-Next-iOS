@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { PLATFORM_SHORT_NAME, type Platform } from "@shared/types/platform";
-import { mobileSettings, type MobilePreferences } from "@shared/defaults/mobile";
+import { mobileSettings } from "@shared/defaults/mobile";
 import type { MobileLayoutMode } from "@shared/types/mobile";
 import { mobile, common, settings, download } from "@/i18n/locales/zh-CN.json";
-import { send, useMobile } from "./store";
+import LyricPreferences from "./LyricPreferences.vue";
+import { send, useMobile, changePreference as change } from "./store";
 import SettingChoice from "./SettingChoice.vue";
 import SettingsGroup from "./SettingsGroup.vue";
 const emit = defineEmits<{ close: []; downloads: [] }>();
@@ -16,6 +17,7 @@ const playback = [
   { key: "allowTrialPlay", ...settings.allowTrialPlay },
   { key: "skipUnavailable", label: t.skipUnavailable, description: t.skipHint },
 ] as const;
+const lyrics = ref(false);
 const confirmClear = ref(false);
 const layouts: MobileLayoutMode[] = ["classic", "fullCover", "fullLyric", "apple"];
 const accounts = computed(() =>
@@ -30,11 +32,6 @@ watch(
   { immediate: true },
 );
 
-/** 以核心快照为准，只有合法选项才会保存 */
-function change<K extends keyof MobilePreferences>(key: K, value: MobilePreferences[K]) {
-  send({ type: "preference", key, value });
-}
-
 /** 缓存与下载分开计量，保留小文件的实际占用 */
 function size(n?: number) {
   if (n === undefined) return "—";
@@ -45,11 +42,16 @@ function size(n?: number) {
 
 <template>
   <div class="settings-page" role="dialog" aria-modal="true" :aria-label="settings.title">
-    <header class="bar">
+    <header v-if="lyrics" class="bar">
+      <button aria-label="返回" @click="lyrics = false"><IconLucideChevronLeft /></button>
+      <h1>{{ settings.group.lyric }}</h1>
+    </header>
+    <header v-else class="bar">
       <button :aria-label="common.close" @click="emit('close')"><IconLucideChevronLeft /></button>
       <h1>{{ settings.title }}</h1>
     </header>
-    <div class="settings-list">
+    <div v-if="lyrics" class="settings-list"><LyricPreferences /></div>
+    <div v-show="!lyrics" class="settings-list">
       <SettingsGroup :title="t.appearance">
         <SettingChoice
           v-slot="{ value }"
@@ -71,27 +73,12 @@ function size(n?: number) {
         >
           {{ settings.playerLayout[value] }}
         </SettingChoice>
-        <SettingChoice
-          v-slot="{ value }"
-          :title="settings.fontSize.label"
-          :description="settings.fontSize.description"
-          :options="mobileSettings.lyricSize"
-          :model-value="prefs.lyricSize"
-          @update:model-value="change('lyricSize', $event)"
-        >
-          {{ value + "%" }}
-        </SettingChoice>
-        <label class="setting">
-          <span>
-            {{ settings.showLyricInBar.label }}
-            <small>{{ settings.showLyricInBar.description }}</small>
-          </span>
-          <SSwitch
-            :aria-label="settings.showLyricInBar.label"
-            :model-value="prefs.showLyricInBar"
-            @update:model-value="change('showLyricInBar', $event)"
-          />
-        </label>
+        <button class="setting" @click="lyrics = true">
+          <IconLucideCaptions />
+          {{ settings.group.lyric }}
+          <span>{{ settings.lyricEngine[prefs.lyricEngine] }} · {{ prefs.lyricSize }}%</span>
+          <IconLucideChevronRight />
+        </button>
         <label class="setting">
           {{ t.haptics }}
           <SSwitch
@@ -243,11 +230,6 @@ function size(n?: number) {
   padding: 10px max(16px, env(safe-area-inset-right)) calc(24px + var(--bottom))
     max(16px, env(safe-area-inset-left));
 }
-.setting :deep([role="switch"]) {
-  justify-content: flex-start;
-  min-width: 40px;
-  min-height: 22px;
-}
 button.setting {
   gap: 10px;
   white-space: nowrap;
@@ -266,15 +248,8 @@ button.setting svg:last-child {
   color: var(--dim);
   width: 16px;
 }
-small,
 button.setting span {
-  display: block;
   font-size: 14px;
   color: rgb(var(--s-on-surface-variant) / 0.7);
-  line-height: 1.45;
-}
-small {
-  white-space: normal;
-  margin-top: 3px;
 }
 </style>

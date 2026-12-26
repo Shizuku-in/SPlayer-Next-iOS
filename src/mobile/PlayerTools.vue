@@ -1,5 +1,13 @@
 <script setup lang="ts">
-import { autoClose, common, equalizer, mobile, settings, speed } from "@/i18n/locales/zh-CN.json";
+import {
+  autoClose,
+  common,
+  equalizer,
+  mobile,
+  player,
+  settings,
+  speed,
+} from "@/i18n/locales/zh-CN.json";
 import type { MobileEffects, MobileLayoutMode, MobileQuality } from "@shared/types/mobile";
 import { isPlatform } from "@shared/types/platform";
 import {
@@ -13,6 +21,8 @@ import {
   PREAMP_MAX,
 } from "@shared/defaults/equalizer";
 import { send, time, useMobile } from "./store";
+import CopyLyrics from "./CopyLyrics.vue";
+import LyricPreferences from "./LyricPreferences.vue";
 import LyricPicker from "./LyricPicker.vue";
 const m = useMobile();
 const emit = defineEmits<{ close: [] }>();
@@ -21,6 +31,8 @@ const titles = {
   main: t.title,
   layout: settings.playerLayout.label,
   lyrics: t.lyrics,
+  display: settings.group.lyric,
+  copy: player.copyLyric.title,
   quality: t.quality,
   effects: equalizer.title,
   sleep: autoClose.title,
@@ -73,7 +85,13 @@ function setTimer(duration: number) {
 
 <template>
   <div v-if="m.state" class="shade tools" @click.self="emit('close')">
-    <section ref="sheet" class="sheet" role="dialog" :aria-label="titles[panel]">
+    <section
+      ref="sheet"
+      class="sheet"
+      :class="{ copying: panel === 'copy' }"
+      role="dialog"
+      :aria-label="titles[panel]"
+    >
       <div class="heading">
         <button v-if="panel !== 'main'" aria-label="返回" @click="panel = 'main'">
           <IconLucideChevronLeft />
@@ -93,6 +111,17 @@ function setTimer(duration: number) {
           {{ titles.lyrics }}
           <small>{{ m.state.offsetMs }} ms</small>
           <IconLucideChevronRight />
+        </button>
+        <button @click="panel = 'display'">
+          <IconLucideCaptions />
+          {{ titles.display }}
+          <small>{{ settings.lyricEngine[m.state.preferences.lyricEngine] }}</small>
+          <IconLucideChevronRight />
+        </button>
+        <button v-if="m.lyric" @click="panel = 'copy'">
+          <IconLucideCopy />
+          {{ titles.copy }}
+          <IconLucideChevronRight class="ml-auto" />
         </button>
         <button v-if="online" @click="panel = 'quality'">
           <IconLucideAudioLines />
@@ -134,6 +163,8 @@ function setTimer(duration: number) {
           <IconLucideCheck v-if="m.state.layout === mode" class="ml-auto" />
         </button>
       </template>
+      <LyricPreferences v-else-if="panel === 'display'" />
+      <CopyLyrics v-else-if="panel === 'copy'" @close="emit('close')" />
       <LyricPicker v-else-if="panel === 'lyrics'" @close="emit('close')" />
       <template v-else-if="panel === 'quality'">
         <p>{{ t.qualityHint }}</p>
@@ -306,11 +337,31 @@ function setTimer(duration: number) {
 }
 .tools .sheet {
   --s-primary: var(--s-cover);
+  --s-on-primary: 32 32 36;
+  --s-field: 55 55 60;
+  --s-outline-variant: 145 145 154;
+  color-scheme: dark;
   --s-on-surface: 255 255 255;
   --s-on-surface-variant: 213 213 220;
   max-height: calc(88dvh - var(--top));
   padding-inline: max(20px, env(safe-area-inset-left)) max(20px, env(safe-area-inset-right));
   overscroll-behavior: contain;
+}
+.copying {
+  display: flex;
+  flex-direction: column;
+}
+@media (orientation: landscape) and (max-height: 420px) {
+  .tools .copying {
+    max-height: calc(100dvh - var(--top) - 6px);
+  }
+  .copying .heading {
+    margin-bottom: 0;
+    padding-block: 4px;
+  }
+}
+.copying .heading {
+  flex: none;
 }
 .heading {
   position: sticky;

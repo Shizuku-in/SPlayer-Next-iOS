@@ -8,10 +8,23 @@ let session = "";
 let lastCover: string | undefined;
 const page = window as Window & { splayerReceive?: (session: string, event: MobileEvent) => void };
 
+/** 仅在预览用户点击复制时调用浏览器剪贴板 */
+async function copyLyrics(pageId: string, entryId: string, text: string) {
+  let ok = false;
+  try {
+    await navigator.clipboard.writeText(text);
+    ok = true;
+  } catch {
+    // 预览嵌入页或非安全源可能没有剪贴板权限
+  }
+  page.splayerReceive?.(pageId, { type: "lyricCopied", entryId, ok });
+}
+
 /** 替代 WKWebView 的消息端口，不加载原生凭据和在线服务 */
 function postMessage(command: MobileCommand & { page: string }) {
   session = command.page;
   if (command.type === "snapshot") document.documentElement.dataset.preview = "";
+  if (command.type === "copyLyrics") return void copyLyrics(session, command.entryId, command.text);
   if (command.type === "folder")
     return player.dispatch({ type: "directory", id: "preview", name: "示例目录" });
   if (["accounts", "plugins", "servers"].includes(command.type)) {

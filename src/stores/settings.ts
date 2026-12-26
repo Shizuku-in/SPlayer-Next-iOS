@@ -1,3 +1,4 @@
+import { amllDefaults } from "@/utils/lyric/amll";
 import type {
   PlayerSettings,
   LyricSettings,
@@ -234,20 +235,7 @@ export const useSettingsStore = defineStore(
       excludeLyricsUserKeywords: [],
       excludeLyricsUserRegexes: [],
       engine: "physics",
-      useAMSpring: true,
-      amllVerticalSpringMass: 1,
-      amllVerticalSpringDamping: 15,
-      amllVerticalSpringStiffness: 100,
-      amllVerticalSpringSoft: false,
-      amllScaleSpringMass: 1,
-      amllScaleSpringDamping: 20,
-      amllScaleSpringStiffness: 100,
-      amllScaleSpringSoft: false,
-      amllCleanUnintentionalOverlaps: true,
-      amllTryAdvanceStartTime: true,
-      amllSyncMainAndBackgroundLines: true,
-      amllNormalizeSpaces: true,
-      amllResetLineTimestamps: true,
+      ...amllDefaults,
     });
 
     const defaultPreferences = structuredClone({

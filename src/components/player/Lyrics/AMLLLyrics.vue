@@ -5,8 +5,7 @@ import {
   LyricPlayer as CoreLyricPlayer,
   type LyricLineMouseEvent,
 } from "@applemusic-like-lyrics/core";
-import { useSettingsStore } from "@/stores/settings";
-import { useStatusStore } from "@/stores/status";
+import type { amllDefaults } from "@/utils/lyric/amll";
 import { getCurrentTime } from "@/services/playback";
 import "@applemusic-like-lyrics/core/style.css";
 
@@ -14,6 +13,9 @@ const props = withDefaults(
   defineProps<{
     /** 歌词行数据数组 */
     lyricLines: LyricLine[];
+    /** 由宿主提供，避免渲染器依赖桌面端状态 */
+    tuning: typeof amllDefaults;
+    offsetMs: number;
     /** 是否正在播放（默认 true） */
     playing?: boolean;
     /** 激活行在容器中的对齐位置 [0 ~ 1] */
@@ -61,11 +63,8 @@ interface Emits {
 
 const emit = defineEmits<Emits>();
 
-const settings = useSettingsStore();
-const status = useStatusStore();
-
 const wrapperRef = ref<HTMLDivElement | null>(null);
-const playerRef = ref<CoreLyricPlayer>();
+const playerRef = shallowRef<CoreLyricPlayer>();
 const bottomLineEl = ref<HTMLElement>();
 
 // 播放器是否已初始化完成
@@ -76,7 +75,7 @@ const isFrozen = ref(false);
 // 冻结期间缓存的待应用歌词
 let pendingLyrics: LyricLine[] | null = null;
 // 页面隐藏状态的响应式跟踪
-const isPageHidden = ref(false);
+const isPageHidden = ref(document.hidden);
 // 之前隐藏的标记，用于检测从隐藏恢复的时刻
 const isPreviousHidden = ref(false);
 
@@ -151,21 +150,21 @@ const syncPlayerOptions = (player = playerRef.value): void => {
   player.setHidePassedLines(props.hidePassedLines);
   player.setEnableBlur(props.enableBlur);
 
-  const useSpring = settings.lyric.useAMSpring;
+  const useSpring = props.tuning.useAMSpring;
   player.setEnableSpring(useSpring);
   player.setEnableScale(useSpring);
   player.setAlwaysPostpositionBackground(props.bgAlwaysBelow ?? false);
   player.setLinePosYSpringParams({
-    mass: settings.lyric.amllVerticalSpringMass,
-    damping: settings.lyric.amllVerticalSpringDamping,
-    stiffness: settings.lyric.amllVerticalSpringStiffness,
-    soft: settings.lyric.amllVerticalSpringSoft,
+    mass: props.tuning.amllVerticalSpringMass,
+    damping: props.tuning.amllVerticalSpringDamping,
+    stiffness: props.tuning.amllVerticalSpringStiffness,
+    soft: props.tuning.amllVerticalSpringSoft,
   });
   player.setLineScaleSpringParams({
-    mass: settings.lyric.amllScaleSpringMass,
-    damping: settings.lyric.amllScaleSpringDamping,
-    stiffness: settings.lyric.amllScaleSpringStiffness,
-    soft: settings.lyric.amllScaleSpringSoft,
+    mass: props.tuning.amllScaleSpringMass,
+    damping: props.tuning.amllScaleSpringDamping,
+    stiffness: props.tuning.amllScaleSpringStiffness,
+    soft: props.tuning.amllScaleSpringSoft,
   });
 };
 
@@ -176,7 +175,7 @@ const { resume: resumeRaf, pause: pauseRaf } = useRafFn(
   { immediate: false },
 );
 
-// 页面隐藏时停止渲染循环，恢复时校准时间线
+/** 页面隐藏时停止渲染循环，恢复时校准时间线 */
 const handleVisibility = () => {
   const hidden = document.hidden;
   isPageHidden.value = hidden; // 更新响应式隐藏状态
@@ -186,7 +185,7 @@ const handleVisibility = () => {
     isPreviousHidden.value = true;
   } else if (isPreviousHidden.value && !isFrozen.value && playerRef.value) {
     // 从隐藏恢复
-    const currentTime = getCurrentTime() + status.lyricOffsetMs;
+    const currentTime = getCurrentTime() + props.offsetMs;
     playerRef.value.setCurrentTime(currentTime, true);
     isPreviousHidden.value = false;
   }
@@ -211,11 +210,11 @@ onMounted(async () => {
   player.addEventListener("line-click", handleLineClick);
 
   player.setOptimizeOptions({
-    cleanUnintentionalOverlaps: settings.lyric.amllCleanUnintentionalOverlaps,
-    tryAdvanceStartTime: settings.lyric.amllTryAdvanceStartTime,
-    syncMainAndBackgroundLines: settings.lyric.amllSyncMainAndBackgroundLines,
-    normalizeSpaces: settings.lyric.amllNormalizeSpaces,
-    resetLineTimestamps: settings.lyric.amllResetLineTimestamps,
+    cleanUnintentionalOverlaps: props.tuning.amllCleanUnintentionalOverlaps,
+    tryAdvanceStartTime: props.tuning.amllTryAdvanceStartTime,
+    syncMainAndBackgroundLines: props.tuning.amllSyncMainAndBackgroundLines,
+    normalizeSpaces: props.tuning.amllNormalizeSpaces,
+    resetLineTimestamps: props.tuning.amllResetLineTimestamps,
   });
   syncPlayerOptions(player);
   document.addEventListener("visibilitychange", handleVisibility);
@@ -283,15 +282,15 @@ watch(
     props.hidePassedLines,
     props.enableBlur,
     props.bgAlwaysBelow,
-    settings.lyric.useAMSpring,
-    settings.lyric.amllVerticalSpringMass,
-    settings.lyric.amllVerticalSpringDamping,
-    settings.lyric.amllVerticalSpringStiffness,
-    settings.lyric.amllVerticalSpringSoft,
-    settings.lyric.amllScaleSpringMass,
-    settings.lyric.amllScaleSpringDamping,
-    settings.lyric.amllScaleSpringStiffness,
-    settings.lyric.amllScaleSpringSoft,
+    props.tuning.useAMSpring,
+    props.tuning.amllVerticalSpringMass,
+    props.tuning.amllVerticalSpringDamping,
+    props.tuning.amllVerticalSpringStiffness,
+    props.tuning.amllVerticalSpringSoft,
+    props.tuning.amllScaleSpringMass,
+    props.tuning.amllScaleSpringDamping,
+    props.tuning.amllScaleSpringStiffness,
+    props.tuning.amllScaleSpringSoft,
   ],
   () => syncPlayerOptions(),
 );
@@ -302,7 +301,7 @@ watch(processedLyrics, (newLyrics) => {
   if (!initialized.value || isFrozen.value) {
     pendingLyrics = newLyrics;
   } else {
-    const currentTime = getCurrentTime() + status.lyricOffsetMs;
+    const currentTime = getCurrentTime() + props.offsetMs;
     playerRef.value.setLyricLines(newLyrics, currentTime);
     processLyricLanguage();
   }
@@ -311,11 +310,11 @@ watch(processedLyrics, (newLyrics) => {
 // 监听歌词优化配置变动并更新 Core
 watch(
   () => ({
-    cleanUnintentionalOverlaps: settings.lyric.amllCleanUnintentionalOverlaps,
-    tryAdvanceStartTime: settings.lyric.amllTryAdvanceStartTime,
-    syncMainAndBackgroundLines: settings.lyric.amllSyncMainAndBackgroundLines,
-    normalizeSpaces: settings.lyric.amllNormalizeSpaces,
-    resetLineTimestamps: settings.lyric.amllResetLineTimestamps,
+    cleanUnintentionalOverlaps: props.tuning.amllCleanUnintentionalOverlaps,
+    tryAdvanceStartTime: props.tuning.amllTryAdvanceStartTime,
+    syncMainAndBackgroundLines: props.tuning.amllSyncMainAndBackgroundLines,
+    normalizeSpaces: props.tuning.amllNormalizeSpaces,
+    resetLineTimestamps: props.tuning.amllResetLineTimestamps,
   }),
   (options) => {
     if (!playerRef.value) return;
@@ -337,14 +336,14 @@ const freeze = () => {
   isFrozen.value = true;
 };
 
-// 恢复播放和滚动测量
+/** 恢复前先应用冻结期间更新的歌词和偏移 */
 const resume = () => {
   if (!initialized.value) {
     isFrozen.value = false;
     return;
   }
   if (pendingLyrics) {
-    const currentTime = getCurrentTime() + status.lyricOffsetMs;
+    const currentTime = getCurrentTime() + props.offsetMs;
     playerRef.value?.setLyricLines(pendingLyrics, currentTime);
     processLyricLanguage();
     pendingLyrics = null;
@@ -362,10 +361,8 @@ defineExpose({
 
 <template>
   <div ref="wrapperRef" class="amll-lyrics-container" :class="contentVisible ? 'is-visible' : ''" />
-  <Teleport v-if="bottomLineEl" :to="bottomLineEl">
-    <slot name="bottom">
-      <LyricCredit />
-    </slot>
+  <Teleport v-if="bottomLineEl && $slots.bottom" :to="bottomLineEl">
+    <slot name="bottom" />
   </Teleport>
 </template>
 

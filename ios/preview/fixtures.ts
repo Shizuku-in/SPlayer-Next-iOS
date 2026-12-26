@@ -1,3 +1,4 @@
+import { parseLyric, toTTML } from "lyric-kit";
 import type { MobileCard, MobileTarget, DiscoveryKind, SearchKind } from "@shared/types/mobile";
 import type { Platform } from "@shared/types/platform";
 import type { Track } from "@shared/types/player";
@@ -53,8 +54,41 @@ export const host = {
   },
 };
 
-const lyric =
-  "[00:00.00]远方的风\n[00:04.00]山间微光\n[00:08.00]夜空的回声\n[00:12.00]从窗边轻轻落下\n[00:16.00]再听一遍\n[00:20.00]等天亮的时候\n[00:26.00]我们再出发";
+const sample = [
+  [0, "远方的风", "Distant wind", "yuǎn fāng de fēng"],
+  [4, "山间微光", "Light in the mountains", "shān jiān wēi guāng"],
+  [8, "夜空的回声", "An echo in the night sky", "yè kōng de huí shēng"],
+  [12, "从窗边轻轻落下", "Settling gently by the window", "cóng chuāng biān qīng qīng luò xià"],
+  [16, "再听一遍", "Listen again", "zài tīng yí biàn"],
+  [20, "等天亮的时候", "When day breaks", "děng tiān liàng de shí hou"],
+  [26, "我们再出发", "We will set off again", "wǒ men zài chū fā"],
+] as const;
+
+/** 同一组离线示例同时提供逐行和逐字时间，方便切换引擎对照 */
+function lrc(column: 1 | 2 | 3) {
+  return sample
+    .map((row) => "[00:" + String(row[0]).padStart(2, "0") + ".00]" + row[column])
+    .join("\n");
+}
+const lyric = { text: lrc(1), translation: lrc(2), romaji: lrc(3) };
+const ttml = toTTML(
+  parseLyric({
+    content: lyric.text,
+    translation: lyric.translation,
+    romaji: lyric.romaji,
+  }).lines.map((line) => {
+    const chars = Array.from(line.words[0].word);
+    const step = (line.endTime - line.startTime) / chars.length;
+    return {
+      ...line,
+      words: chars.map((word, i) => ({
+        word,
+        startTime: Math.round(line.startTime + i * step),
+        endTime: Math.round(line.startTime + (i + 1) * step),
+      })),
+    };
+  }),
+);
 
 // 仅包含离线示例曲库中的固定媒体键，刷新页面后清空
 const files = new Set<string>();
@@ -98,17 +132,19 @@ export async function call(method: string, value: unknown, signal?: AbortSignal)
     };
     audio.generation++;
     audio.position = position;
-    audio.duration = tracks[Number(path ?? offline?.split(":").at(-1))].duration;
+    const track = tracks[Number(path ?? offline?.split(":").at(-1))];
+    audio.duration = track.duration;
     audio.speed = 1;
     audio.playing = false;
+    return {
+      ...audio,
+      lyric: !track.cover ? undefined : track === tracks[1] ? { text: ttml } : lyric,
+    };
   }
   if (method === "play") audio.playing = true;
   if (method === "seek") audio.position = Number(value);
   if (method === "speed") audio.speed = Number(value);
-  return {
-    ...audio,
-    lyric,
-  };
+  return { ...audio };
 }
 
 export const accountStatus = () => ({
@@ -237,6 +273,19 @@ export const resolveSource = async (t: Track) => ({
 export const fetchCover = async () => undefined;
 /** 在线与本地预览沿用同一时间轴，方便对照不同布局 */
 export const fetchLyrics = async () => lyric;
+/** 模拟按 ID 取回的逐字歌词，无需真实网络 */
+export const fetchTTML = async () => ttml;
+/** 只匹配预览曲库的标题和歌手 */
+export const searchTTML = async (query: string) =>
+  tracks
+    .filter((track) => track.title.includes(query) || track.artists[0].name.includes(query))
+    .map((track) => ({
+      id: track.id,
+      title: track.title,
+      artist: track.artists[0].name,
+      duration: 0,
+      source: "ttml",
+    }));
 export const configure = () => accountStatus();
 export const mediaKey = (t: Track) => (t.source === "local" ? undefined : t.source + ":" + t.id);
 export const folderId = () => undefined;

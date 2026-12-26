@@ -18,7 +18,7 @@ import { streamPages } from "@main/services/streaming/pagination";
 import { resetQQMusicSession } from "@main/apis/qqmusic/core/request";
 import { loadSessions } from "../shims/sessions";
 import { onlineLyrics, onlineUrl } from "./online";
-import type { MobileQuality, MobileCard } from "@shared/types/mobile";
+import type { MobileQuality, MobileCard, MobileLyric } from "@shared/types/mobile";
 
 export * as scrobble from "@main/services/neteaseScrobble";
 import { call, host } from "./host";
@@ -268,17 +268,29 @@ export async function resolveSource(
 }
 
 /** 歌词与封面加载不阻塞出声 */
-export async function fetchLyrics(track: Track, signal: AbortSignal) {
+export async function fetchLyrics(
+  track: Track,
+  signal: AbortSignal,
+): Promise<MobileLyric | undefined> {
   if (track.source === "streaming") {
     const { adapter, config } = await streaming(signal, track);
-    return adapter.getLyrics(config, track.originalId!, {
+    const text = await adapter.getLyrics(config, track.originalId!, {
       artist: track.artists[0]?.name,
       title: track.title,
     });
+    return text?.trim() ? { text } : undefined;
   }
   if (track.source === "qqmusic" || track.source === "kugou") return onlineLyrics(track, signal);
-  const body = await ncm(lyrics, { id: track.id }, signal);
-  return (body.yrc as { lyric?: string })?.lyric || (body.lrc as { lyric?: string })?.lyric;
+  const body = (await ncm(lyrics, { id: track.id }, signal)) as Record<string, { lyric?: string }>;
+  const timed = body.yrc?.lyric?.trim();
+  const text = timed || body.lrc?.lyric?.trim();
+  if (!text) return;
+  return {
+    text,
+    fallback: timed ? body.lrc?.lyric : undefined,
+    translation: body.ytlrc?.lyric?.trim() || body.tlyric?.lyric,
+    romaji: body.yromalrc?.lyric?.trim() || body.romalrc?.lyric,
+  };
 }
 
 /** 从受信任的来源生成缩略图，服务端令牌不离开核心 */

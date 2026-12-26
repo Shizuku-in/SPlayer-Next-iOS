@@ -120,6 +120,10 @@ impl Services {
                     && (matches!(
                         (request.method.as_str(), url.host_str(), url.path()),
                         (
+                            "GET",
+                            Some("api.amll.dev"),
+                            "/v1/lyrics/get" | "/v1/lyrics/search"
+                        ) | (
                             "POST",
                             Some("interfacepc.music.163.com"),
                             "/eapi/cloudsearch/pc"
@@ -416,10 +420,11 @@ impl Services {
                     self.folders.discard(&id);
                 }
                 if data["path"].is_string() {
-                    lyric = meta
+                    // 高优先级的外部歌词无法解析时，页面仍可回退到下一份或内嵌歌词
+                    let mut candidates = meta
                         .external_lyrics
                         .iter()
-                        .find_map(|item| {
+                        .filter_map(|item| {
                             let path = Path::new(&item.path).canonicalize().ok()?;
                             if !path.starts_with(&root)
                                 || !path.is_file()
@@ -429,8 +434,11 @@ impl Services {
                             }
                             std::fs::read_to_string(path).ok()
                         })
-                        .or(meta.embedded_lyric)
-                        .filter(|s| s.len() <= 512 * 1024);
+                        .chain(meta.embedded_lyric)
+                        .filter(|s| s.len() <= 512 * 1024 && !s.trim().is_empty());
+                    if let Some(text) = candidates.next() {
+                        lyric = Some(json!({"text": text, "fallback": candidates.next()}));
+                    }
                 }
             }
             "play" => self.player.play().await?,

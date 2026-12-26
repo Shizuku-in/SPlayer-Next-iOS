@@ -2,6 +2,7 @@
 import type { LyricLine } from "lyric-kit";
 
 import { useSettingsStore } from "@/stores/settings";
+import { useStatusStore } from "@/stores/status";
 
 const props = withDefaults(
   defineProps<{
@@ -24,6 +25,7 @@ const emit = defineEmits<{
 }>();
 
 const settings = useSettingsStore();
+const offsetMs = computed(() => useStatusStore().lyricOffsetMs);
 
 type LyricEngineInstance = {
   setCurrentTime: (time: number, isSeeking?: boolean) => void;
@@ -66,6 +68,8 @@ defineExpose({
   <AMLLLyrics
     v-if="settings.lyric.engine === 'amll'"
     ref="activeEngineRef"
+    :tuning="settings.lyric"
+    :offset-ms="offsetMs"
     :lyric-lines="props.lyricLines"
     :initial-time="props.initialTime"
     :playing="props.playing"
