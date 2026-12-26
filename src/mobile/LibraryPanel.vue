@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { LibraryAction } from "@shared/types/mobile";
-import { mobile, search } from "@/i18n/locales/zh-CN.json";
+import { mobile, search, cloud } from "@/i18n/locales/zh-CN.json";
 import { send, useMobile, time } from "./store";
 import ListeningActivity from "./ListeningActivity.vue";
 import fallback from "@/assets/images/artist.jpg";
@@ -18,7 +18,8 @@ watch(
 function filterCloud(text = keyword.value) {
   m.browse("personal", "cloud", false, undefined, undefined, text.trim());
 }
-defineEmits<{ manage: [action: LibraryAction | "manage"] }>();
+defineProps<{ picking?: boolean }>();
+defineEmits<{ manage: [action: LibraryAction | "manage"]; upload: [] }>();
 const sections = (["liked", "created", "saved", "album", "artist", "cloud"] as const).map(
   (key) => ({ key, label: t[key] }),
 );
@@ -83,6 +84,17 @@ function size(bytes: number) {
         @input="!($event.target as HTMLInputElement).value && m.filter && filterCloud('')"
       />
       <button :aria-label="t.filter"><IconLucideSearch /></button>
+      <SButton
+        type="primary"
+        variant="secondary"
+        round
+        class="shrink-0 whitespace-nowrap"
+        :aria-label="cloud.upload.title"
+        @click.prevent="$emit('upload')"
+      >
+        <template #icon><IconLucideCloudUpload /></template>
+        {{ cloud.upload.button }}
+      </SButton>
     </form>
     <SButton
       v-if="m.query === 'created' && m.state?.signedIn.netease"
@@ -116,7 +128,10 @@ function size(bytes: number) {
       </button>
     </div>
     <div
-      v-if="m.view === 'local' || (m.view === 'external' ? m.state?.folder : m.state?.server)"
+      v-if="
+        !picking &&
+        (m.view === 'local' || (m.view === 'external' ? m.state?.folder : m.state?.server))
+      "
       class="mt-3"
     >
       <STabs

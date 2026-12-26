@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   autoClose,
+  comments,
   common,
   equalizer,
   mobile,
@@ -21,14 +22,17 @@ import {
   PREAMP_MAX,
 } from "@shared/defaults/equalizer";
 import { send, time, useMobile } from "./store";
+import FmModeChoices from "@/components/modals/FmModeChoices.vue";
+import type { PersonalFmMode, PersonalFmSubMode } from "@shared/types/platform/netease";
 import CopyLyrics from "./CopyLyrics.vue";
 import LyricPreferences from "./LyricPreferences.vue";
 import LyricPicker from "./LyricPicker.vue";
 const m = useMobile();
-const emit = defineEmits<{ close: [] }>();
+const emit = defineEmits<{ close: []; comments: [] }>();
 const t = mobile.playback;
 const titles = {
   main: t.title,
+  fm: player.fm.modeSettings,
   layout: settings.playerLayout.label,
   lyrics: t.lyrics,
   display: settings.group.lyric,
@@ -37,7 +41,24 @@ const titles = {
   effects: equalizer.title,
   sleep: autoClose.title,
 };
-const panel = ref<keyof typeof titles>("main");
+const props = defineProps<{ radio?: boolean }>();
+const panel = ref<keyof typeof titles>(props.radio ? "fm" : "main");
+const radioMode = ref<PersonalFmMode>(m.state?.fm?.mode ?? "DEFAULT");
+const scene = ref<PersonalFmSubMode>(m.state?.fm?.submode ?? "EXERCISE");
+/** 沿用桌面选择逻辑，场景模式选中具体标签后生效 */
+function changeMode(value: PersonalFmMode, submode?: PersonalFmSubMode) {
+  const state = m.state;
+  if (!state?.fm || state.recommending) return;
+  radioMode.value = value;
+  if (value === "SCENE_RCMD" && !submode) return;
+  if (submode) scene.value = submode;
+  send({
+    type: "recommend",
+    kind: "fm",
+    options: submode ? { mode: value, submode } : { mode: value },
+    accountRevision: state.accountRevision,
+  });
+}
 const sheet = ref<HTMLElement>();
 const modes: MobileLayoutMode[] = ["classic", "fullCover", "fullLyric", "apple"];
 const qualities: Record<MobileQuality, string> = t.qualityNames;
@@ -100,6 +121,16 @@ function setTimer(duration: number) {
         <button :aria-label="common.close" @click="emit('close')"><IconLucideX /></button>
       </div>
       <template v-if="panel === 'main'">
+        <button v-if="m.state.fm" @click="panel = 'fm'">
+          <IconLucideRadio />
+          {{ titles.fm }}
+          <IconLucideChevronRight class="ml-auto" />
+        </button>
+        <button @click="emit('comments')">
+          <IconLucideMessageCircle />
+          {{ comments.name }}
+          <IconLucideChevronRight class="ml-auto" />
+        </button>
         <button @click="panel = 'layout'">
           <IconLucidePanelsTopLeft />
           {{ titles.layout }}
@@ -146,6 +177,25 @@ function setTimer(duration: number) {
           {{ titles.sleep }}
           <small>{{ sleep ? countdown : "" }}</small>
           <IconLucideChevronRight />
+        </button>
+      </template>
+      <template v-else-if="panel === 'fm'">
+        <FmModeChoices
+          :active-mode="radioMode"
+          :active-sub-mode="scene"
+          :switching="!!m.state.recommending"
+          @mode="changeMode"
+          @scene="changeMode('SCENE_RCMD', $event)"
+        />
+        <button
+          class="mt-2"
+          @click="
+            send({ type: 'fmExit', entryId, accountRevision: m.state.accountRevision });
+            emit('close');
+          "
+        >
+          <IconLucideLogOut />
+          {{ mobile.online.exit }}
         </button>
       </template>
       <template v-else-if="panel === 'layout'">
@@ -339,6 +389,7 @@ function setTimer(duration: number) {
   --s-primary: var(--s-cover);
   --s-on-primary: 32 32 36;
   --s-field: 55 55 60;
+  --s-surface-panel: 48 48 52;
   --s-outline-variant: 145 145 154;
   color-scheme: dark;
   --s-on-surface: 255 255 255;
@@ -374,6 +425,7 @@ function setTimer(duration: number) {
 }
 .heading h2 {
   flex: 1;
+  font-size: clamp(17px, 5.5vw, 22px);
   font-weight: 600;
 }
 .sheet > button {

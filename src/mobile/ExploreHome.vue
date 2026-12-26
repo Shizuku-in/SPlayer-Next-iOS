@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Collection, MobileTarget } from "@shared/types/mobile";
-import { home, mobile } from "@/i18n/locales/zh-CN.json";
+import { home, mobile, player } from "@/i18n/locales/zh-CN.json";
 import DiscoveryGrid from "./DiscoveryGrid.vue";
 import { send, useMobile } from "./store";
 
@@ -35,12 +35,63 @@ const blocks = computed(() =>
       title: m.home?.featured === "daily" ? home.recommend.title : home.recommend.titleGuest,
       subtitle:
         m.home?.featured === "daily" ? home.recommend.subtitle : home.recommend.subtitleGuest,
-      items: m.cards.filter((c) => c.kind === "playlist"),
+      items: m.cards.filter((c) => c.kind === "playlist" && !c.radar),
     },
+    { ...home.radar, items: m.cards.filter((c) => c.radar) },
     { ...home.artists, items: m.cards.filter((c) => c.kind === "artist") },
     { ...home.albums, items: m.cards.filter((c) => c.kind === "album") },
   ].filter((b) => b.items.length),
 );
+const actions = computed(() => {
+  const state = m.state;
+  const signed = state?.signedIn.netease;
+  const quick = home.quickActions;
+  return [
+    { ...quick.luck, kind: "luck" },
+    { ...quick.daily, kind: "daily", desc: signed ? quick.daily.desc : mobile.signIn },
+    {
+      ...quick.heartMode,
+      kind: "heart",
+      active: state?.heartMode,
+      desc: !signed
+        ? mobile.signIn
+        : state?.recommending === "heart"
+          ? player.heartMode.loading
+          : quick.heartMode.desc,
+    },
+    {
+      ...quick.fm,
+      kind: "fm",
+      active: !!state?.fm,
+      desc: !signed
+        ? mobile.signIn
+        : state?.recommending === "fm"
+          ? player.fm.loading
+          : state?.fm
+            ? mobile.online.resume
+            : quick.fm.desc,
+    },
+  ] as const;
+});
+
+/** 当前模式重复点击回到播放器，试试手气允许直接使用本机曲库 */
+function recommend(kind: (typeof actions.value)[number]["kind"]) {
+  const state = m.state;
+  if (!state) return;
+  if (kind !== "luck" && !state.signedIn.netease) return send({ type: "accounts" });
+  if (kind === "daily") return emit("visit", "daily");
+  if ((kind === "fm" && state.fm) || (kind === "heart" && state.heartMode)) {
+    m.player = true;
+    return;
+  }
+  if (!state.recommending)
+    send({
+      type: "recommend",
+      kind,
+      accountRevision: state.accountRevision,
+      ...(kind === "fm" ? { options: { mode: "DEFAULT" as const } } : {}),
+    });
+}
 </script>
 
 <template>
@@ -92,39 +143,29 @@ const blocks = computed(() =>
         </div>
       </div>
     </SCard>
-    <div class="grid grid-cols-2 gap-3">
+    <div class="grid grid-cols-2 gap-3 min-[720px]:grid-cols-4">
       <SCard
+        v-for="action in actions"
+        :key="action.kind"
         radius="xl"
         size="small"
         hoverable
+        :selected="'active' in action && !!action.active"
         role="button"
         tabindex="0"
         class="flex items-center gap-2"
-        @click="m.state?.signedIn.netease ? emit('visit', 'daily') : send({ type: 'accounts' })"
+        @click="recommend(action.kind)"
       >
-        <span class="quick"><IconLucideCalendarDays /></span>
+        <span class="quick">
+          <SLoading v-if="m.state?.recommending === action.kind" />
+          <IconLucideDices v-else-if="action.kind === 'luck'" />
+          <IconLucideCalendarDays v-else-if="action.kind === 'daily'" />
+          <IconSpHeartMode v-else-if="action.kind === 'heart'" />
+          <IconLucideRadio v-else />
+        </span>
         <div class="min-w-0">
-          <div class="truncate text-sm font-medium">{{ home.quickActions.daily.title }}</div>
-          <div class="truncate text-xs text-on-surface-variant/50">
-            {{ m.state?.signedIn.netease ? home.quickActions.daily.desc : mobile.signIn }}
-          </div>
-        </div>
-      </SCard>
-      <SCard
-        radius="xl"
-        size="small"
-        hoverable
-        role="button"
-        tabindex="0"
-        class="flex items-center gap-2"
-        @click="emit('visit', 'local')"
-      >
-        <span class="quick"><IconLucideLibraryBig /></span>
-        <div class="min-w-0">
-          <div class="truncate text-sm font-medium">{{ home.hero.local.tag }}</div>
-          <div class="truncate text-xs text-on-surface-variant/50">
-            {{ mobile.localLists.replace("{count}", String(m.state?.playlists.length ?? 0)) }}
-          </div>
+          <div class="truncate text-sm font-medium text-on-surface">{{ action.title }}</div>
+          <div class="truncate text-xs text-on-surface-variant/50">{{ action.desc }}</div>
         </div>
       </SCard>
     </div>
@@ -214,7 +255,12 @@ const blocks = computed(() =>
     font-size: 12px;
   }
   .quick {
-    display: none;
+    width: 28px;
+    height: 28px;
+  }
+  .quick svg {
+    width: 18px;
+    height: 18px;
   }
   .explore > div:first-child p {
     font-size: 12px;

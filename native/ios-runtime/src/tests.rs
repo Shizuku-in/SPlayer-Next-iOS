@@ -176,7 +176,7 @@ fn discovery_navigation_and_pagination() {
         &host,
         json!({"type":"configure","accounts":{"cookie":"MUSIC_U=fixture-only"}}),
     );
-    receive(&rx);
+    let account = receive(&rx);
     let open = |target: &Value| {
         let mut cmd = browse("detail", "");
         cmd["target"] = target.clone();
@@ -187,7 +187,9 @@ fn discovery_navigation_and_pagination() {
     assert_eq!(receive(&rx)["pending"], true);
     let home = receive(&rx);
     assert_eq!(home["home"]["featured"], "daily", "{home}");
-    assert_eq!(home["cards"].as_array().unwrap().len(), 3);
+    let cards = home["cards"].as_array().unwrap();
+    assert_eq!(cards.iter().filter(|card| card["radar"] == true).count(), 7);
+    assert_eq!(cards[0]["title"], "专属歌单");
     assert!(!home.to_string().contains("https://"));
     let artist = open(&home["tracks"][0]["links"][0]);
     assert_eq!(artist["header"]["title"], "歌手", "{artist}");
@@ -222,6 +224,18 @@ fn discovery_navigation_and_pagination() {
         assert_eq!(page["cards"][0]["id"], "89", "{page}");
         let data = open(&page["cards"][0]);
         assert_eq!(data["tracks"][0]["title"], title, "{source} {data}");
+        send(
+            &host,
+            json!({"type":"comments","request":"row","view":"detail","revision":data["revision"],"row":0,"source":source,"tab":"hot","pageNumber":1,"accountRevision":account["accountRevision"]}),
+        );
+        let result = receive(&rx);
+        let comments = &result["data"];
+        if source == "qqmusic" {
+            assert_eq!(comments["list"][0]["text"], "QM 热评", "{result}");
+            assert_eq!(comments["nextCursor"], "next");
+        } else {
+            assert_eq!(comments["list"][0]["text"], "KG 热评", "{result}");
+        }
     }
 }
 
@@ -1026,4 +1040,166 @@ fn failed_download_keeps_its_identity() {
     let stats = wait_event(&rx, |e| e["storage"].is_object());
     assert_eq!(stats["storage"]["downloadBytes"], 0);
     assert_eq!(stats["tasks"], json!([]));
+}
+
+/// 上传经真实文件和原生 HTTP 边界，旧账号、非云盘行和其他搜索轮次均不能写入
+#[test]
+#[ignore = "由 pnpm test:ios 提供本地协议测试服务"]
+fn cloud_upload_and_matching() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("track.wav");
+    std::fs::rename(fixtures::tone_file(48000, "cloud"), &file).unwrap();
+    let (host, rx) = launch(dir.path());
+    let account = |cookie: &str, last: u64| {
+        send(
+            &host,
+            json!({"type":"configure","accounts":{"cookie":cookie}}),
+        );
+        wait_event(&rx, |e| {
+            e["type"] == "state"
+                && e["accountRevision"].as_u64().unwrap() > last
+                && e["signedIn"]["netease"] == true
+        })
+    };
+    let page = |view: &str, query: &str| {
+        send(&host, browse(view, query));
+        wait_event(&rx, |e| e["type"] == "page")
+    };
+    let operation = |cmd: &Value| {
+        send(&host, cmd.clone());
+        wait_event(&rx, |e| e["type"] == "managed")
+    };
+    let state = account("MUSIC_U=fixture-only", 0);
+    let local = page("local", "");
+    let mut upload = json!({"type":"manage","action":"cloudUpload","view":"local","row":0,"request":"upload","revision":local["revision"],"accountRevision":state["accountRevision"]});
+    let moved = file.with_extension("moved");
+    std::fs::rename(&file, &moved).unwrap();
+    assert!(operation(&upload)["error"].is_string());
+    std::fs::rename(&moved, &file).unwrap();
+    send(&host, upload.clone());
+    send(&host, json!({"type":"cancelCloud","request":"upload"}));
+    let cancelled = wait_event(&rx, |e| e["type"] == "managed");
+    assert_eq!(cancelled["cancelled"], true, "{cancelled}");
+    send(&host, upload.clone());
+    let progress = wait_event(&rx, |e| {
+        e["type"] == "transferProgress" || e["type"] == "managed"
+    });
+    assert_eq!(
+        progress["bytes"],
+        file.metadata().unwrap().len(),
+        "{progress}"
+    );
+    let uploaded = wait_event(&rx, |e| e["type"] == "managed");
+    assert_eq!(uploaded["options"]["instant"], false, "{uploaded}");
+    assert!(!uploaded.to_string().contains("fixture-only"));
+    let next = account(
+        "MUSIC_U=instant",
+        state["accountRevision"].as_u64().unwrap(),
+    );
+    upload["revision"] = page("local", "")["revision"].clone();
+    assert!(operation(&upload)["error"].is_string());
+    upload["accountRevision"] = next["accountRevision"].clone();
+    let instant = operation(&upload);
+    assert_eq!(instant["options"]["instant"], true, "{instant}");
+    let cloud = page("personal", "cloud");
+    let mut cmd = json!({"type":"manage","request":"find","view":"personal","revision":cloud["revision"],"accountRevision":next["accountRevision"],"action":"cloudSearch","row":0,"value":"目标"});
+    let candidates = operation(&cmd);
+    assert_eq!(
+        candidates["options"]["candidates"][0]["id"], "42",
+        "{candidates}"
+    );
+    cmd["request"] = json!("match");
+    cmd["action"] = json!("cloudMatch");
+    cmd["candidate"] = json!(0);
+    cmd["search"] = json!("old");
+    assert!(operation(&cmd)["error"].is_string());
+    cmd["search"] = json!("find");
+    assert!(operation(&cmd)["error"].is_null());
+    assert!(operation(&cmd)["error"].is_string());
+    cmd["action"] = json!("cloudReset");
+    assert!(operation(&cmd)["error"].is_null());
+    cmd["revision"] = page("personal", "liked")["revision"].clone();
+    assert!(operation(&cmd)["error"].is_string());
+}
+
+/// FM 和评论引用当前播放身份，换账号时要恢复原队列及进度，不接受过期反馈
+#[test]
+#[ignore = "使用隔离音频输出和本机 HTTP 协议服务"]
+fn pipewire_radio_and_comments() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, rx) = launch(dir.path());
+    send(
+        &host,
+        json!({"type":"configure","accounts":{"cookie":"MUSIC_U=fixture-only"}}),
+    );
+    let account = wait_event(&rx, |e| e["type"] == "state");
+    let revision = &account["accountRevision"];
+    let original = select_first(&host, &rx, "netease", "原曲");
+    send(&host, json!({"type":"pause"}));
+    wait_event(&rx, |e| e["playing"] == false);
+    send(&host, json!({"type":"seek","position":250}));
+    let paused = wait_event(&rx, |e| {
+        e["type"] == "state" && e["position"].as_f64().is_some_and(|n| n >= 240.0)
+    });
+    let fm = json!({"type":"recommend","kind":"fm","options":{"mode":"SCENE_RCMD","submode":"FOCUS"},"accountRevision":revision});
+    send(&host, fm.clone());
+    let radio = wait_event(&rx, |e| {
+        e["playing"] == true && e["fm"]["submode"] == "FOCUS"
+    });
+    assert_eq!(radio["current"]["title"], "FM 第一首");
+    assert_eq!(radio["queueRevision"], original["queueRevision"]);
+    send(&host, json!({"type":"pause"}));
+    wait_event(&rx, |e| e["playing"] == false);
+    let id = &radio["current"]["entryId"];
+    let comments = |tab: &str| {
+        send(
+            &host,
+            json!({"type":"comments","entryId":id,"accountRevision":revision,"request":tab,"source":"netease","pageNumber":1,"tab":tab}),
+        );
+        wait_event(&rx, |e| e["type"] == "comments")
+    };
+    let hot = comments("hot");
+    assert_eq!(hot["data"]["list"][0]["reply"][0]["text"], "回复", "{hot}");
+    assert!(!hot.to_string().contains("https://"));
+    assert_eq!(comments("new")["data"]["list"][0]["text"], "最新");
+    send(
+        &host,
+        json!({"type":"fmExit","entryId":original["current"]["entryId"],"accountRevision":revision}),
+    );
+    send(
+        &host,
+        json!({"type":"fmDislike","entryId":id,"accountRevision":revision}),
+    );
+    wait_event(&rx, |e| e["current"]["title"] == "FM 第二首");
+    send(&host, json!({"type":"configure","accounts":{}}));
+    let restored = wait_event(&rx, |e| {
+        e["signedIn"]["netease"] == false && e["fm"].is_null()
+    });
+    assert_eq!(restored["current"], original["current"]);
+    assert_eq!(restored["position"], paused["position"]);
+    assert_eq!(restored["playing"], false);
+    send(&host, fm);
+    send(&host, json!({"type":"snapshot"}));
+    assert!(wait_event(&rx, |e| e["type"] == "state")["recommending"].is_null());
+    send(
+        &host,
+        json!({"type":"configure","accounts":{"cookie":"MUSIC_U=fixture-only"}}),
+    );
+    let active = wait_event(&rx, |e| e["signedIn"]["netease"] == true);
+    send(
+        &host,
+        json!({"type":"recommend","kind":"heart","accountRevision":active["accountRevision"]}),
+    );
+    let heart = wait_event(&rx, |e| {
+        e["playing"] == true && e["current"]["title"] == "心动推荐"
+    });
+    assert_eq!(heart["heartMode"], true);
+    assert_eq!(heart["mode"], "list");
+    send(
+        &host,
+        json!({"type":"heartExit","accountRevision":active["accountRevision"],"entryId":heart["current"]["entryId"]}),
+    );
+    let normal = wait_event(&rx, |e| e["heartMode"] == false);
+    assert_eq!(normal["queueRevision"], heart["queueRevision"]);
+    assert_eq!(normal["current"], heart["current"]);
 }

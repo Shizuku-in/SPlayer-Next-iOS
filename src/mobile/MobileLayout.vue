@@ -4,6 +4,8 @@ import MobileSettings from "./MobileSettings.vue";
 import DownloadTasks from "./DownloadTasks.vue";
 import House from "~icons/lucide/house";
 import PlayerTools from "./PlayerTools.vue";
+import CommentSheet from "./CommentSheet.vue";
+import CloudActionSheet from "./CloudActionSheet.vue";
 import LibraryActions from "./LibraryActions.vue";
 import LibraryPanel from "./LibraryPanel.vue";
 import Stats from "~icons/lucide/chart-no-axes-column";
@@ -13,6 +15,9 @@ import DiscoveryGrid from "./DiscoveryGrid.vue";
 import {
   settings,
   common,
+  cloud,
+  comments,
+  player,
   download,
   search as searchText,
   mobile,
@@ -62,7 +67,13 @@ import {
   isPlatform,
   type Platform,
 } from "@shared/types/platform";
-import type { Collection, MobileTarget, SearchKind } from "@shared/types/mobile";
+import type {
+  Collection,
+  MobileTarget,
+  SearchKind,
+  MobileTrack,
+  CommentTarget,
+} from "@shared/types/mobile";
 
 const m = useMobile();
 const manager = ref<InstanceType<typeof LibraryActions>>();
@@ -74,7 +85,9 @@ const sideLyrics = ref(true);
 const entered = ref(false);
 const layout = computed(() => m.state?.layout ?? "classic");
 const apple = computed(() => layout.value === "apple");
-const toolsOpen = ref(false);
+const toolsOpen = ref<false | "main" | "fm">(false);
+const commenting = shallowRef<{ song: MobileTrack; target: CommentTarget }>();
+const cloudRow = ref<number>();
 const settingsOpen = ref(false);
 const downloadTab = ref("done");
 const deleting = ref(false);
@@ -167,6 +180,7 @@ const showOutput = computed(
     !saving.value &&
     !collecting.value &&
     !toolsOpen.value &&
+    !commenting.value &&
     !queueOpen.value,
 );
 /** 系统按钮与底栏同用一个 44 点触控区，不让原生视图遮挡弹层或主页 */
@@ -227,6 +241,14 @@ interface Location {
   detailTab: string;
 }
 const stack = shallowRef<Location[]>([]);
+const picking = computed(() => {
+  const parent = stack.value.at(-1);
+  return (
+    parent?.view === "personal" &&
+    parent.query === "cloud" &&
+    (m.view === "local" || m.view === "external")
+  );
+});
 const root = computed(() => (inDetail.value ? stack.value[0]?.view : m.view));
 const collapsed = ref(false);
 /** 仅在内容足够滚动时折叠详情头部，避免高度变化反复触发阈值 */
@@ -424,15 +446,36 @@ function songAction(
   menuIndex.value = undefined;
 }
 
-watch(
-  () => [m.revision, m.view],
-  () => {
-    if (menuIndex.value !== undefined) {
-      menuIndex.value = undefined;
-      collecting.value = false;
-    }
-  },
-);
+watch([() => m.revision, () => m.view, () => m.state?.accountRevision], () => {
+  cloudRow.value = undefined;
+  if (commenting.value && "row" in commenting.value.target) commenting.value = undefined;
+  if (menuIndex.value !== undefined) {
+    menuIndex.value = undefined;
+    collecting.value = false;
+  }
+});
+
+/** 播放页按队列条目标识读评论，歌曲菜单按当前列表快照读取 */
+function openComments(row?: number) {
+  const song = row === undefined ? track.value : m.tracks[row];
+  if (!song) return;
+  commenting.value = {
+    song,
+    target:
+      row === undefined ? { entryId: song.entryId! } : { view: m.view, revision: m.revision, row },
+  };
+  toolsOpen.value = false;
+  menuIndex.value = undefined;
+}
+watch([() => m.current?.entryId, () => m.state?.accountRevision, () => m.player], () => {
+  if (commenting.value && "entryId" in commenting.value.target) commenting.value = undefined;
+});
+/** 选好本机文件后打开上传确认，云盘曲目则进入匹配 */
+function openCloud(row?: number) {
+  if (!state.value?.signedIn.netease) return send({ type: "accounts" });
+  cloudRow.value = row;
+  menuIndex.value = undefined;
+}
 
 /** 切换平台沿用当前搜索词 */
 function switchPlatform(value: string) {
@@ -520,9 +563,11 @@ function collect(value: string) {
             <div v-else class="heading">
               <h1>
                 {{
-                  searching
-                    ? searchText.title
-                    : (tabs.find((t) => t.view === m.view)?.name ?? labels[m.view])
+                  picking
+                    ? mobile.online.choose
+                    : searching
+                      ? searchText.title
+                      : (tabs.find((t) => t.view === m.view)?.name ?? labels[m.view])
                 }}
               </h1>
               <SButton
@@ -537,7 +582,19 @@ function collect(value: string) {
                 <template #icon><Refresh :class="{ 'animate-spin': m.busy }" /></template>
               </SButton>
             </div>
-            <div v-if="!inDetail && !searching && m.view !== 'streaming'" class="chips">
+            <div v-if="picking" class="chips">
+              <button
+                v-for="s in sections.filter((s) => s.view === 'local' || s.view === 'external')"
+                :key="s.view"
+                :aria-pressed="m.view === s.view"
+                :class="{ chosen: m.view === s.view }"
+                @click="m.browse(s.view, '')"
+              >
+                <component :is="s.icon" />
+                {{ s.name }}
+              </button>
+            </div>
+            <div v-else-if="!inDetail && !searching && m.view !== 'streaming'" class="chips">
               <button
                 v-for="s in sections"
                 :key="s.view"
@@ -595,7 +652,11 @@ function collect(value: string) {
               </button>
               <button v-else @click="send({ type: 'accounts' })">账号设置</button>
             </div>
-            <LibraryPanel @manage="manager?.open($event)" />
+            <LibraryPanel
+              :picking="picking"
+              @upload="visit('local')"
+              @manage="manager?.open($event)"
+            />
             <STabs
               v-if="searching"
               :tabs="kinds"
@@ -617,6 +678,7 @@ function collect(value: string) {
                 <template v-if="m.view !== 'downloads' || downloadTab === 'done'">
                   <TrackList
                     v-if="!showCards && (!searching || m.query)"
+                    :picking="picking"
                     :title="
                       m.view === 'playlist'
                         ? m.query
@@ -630,6 +692,7 @@ function collect(value: string) {
                               ? artistText.songs
                               : labels[m.view]
                     "
+                    @upload="openCloud"
                     @menu="menuIndex = $event"
                   />
                   <div
@@ -799,7 +862,7 @@ function collect(value: string) {
             circle
             :size="44"
             :aria-label="mobile.playback.title"
-            @click="toolsOpen = true"
+            @click="toolsOpen = 'main'"
           >
             <template #icon>
               <IconLucideTimer v-if="state.sleep" />
@@ -924,6 +987,42 @@ function collect(value: string) {
         <PlaybackProgress :key="track.entryId" />
         <div class="controls">
           <SButton
+            v-if="state.fm"
+            type="cover"
+            variant="ghost"
+            circle
+            :size="44"
+            :disabled="!!state.recommending"
+            :aria-label="mobile.online.dislike"
+            @click="
+              send({
+                type: 'fmDislike',
+                entryId: track.entryId!,
+                accountRevision: state.accountRevision,
+              })
+            "
+          >
+            <template #icon><IconLucideHeartOff /></template>
+          </SButton>
+          <SButton
+            v-else-if="state.heartMode"
+            type="cover"
+            variant="ghost"
+            circle
+            :size="44"
+            :aria-label="mobile.online.exitHeart"
+            @click="
+              send({
+                type: 'heartExit',
+                entryId: track.entryId!,
+                accountRevision: state.accountRevision,
+              })
+            "
+          >
+            <template #icon><IconSpHeartMode /></template>
+          </SButton>
+          <SButton
+            v-else
             type="cover"
             variant="ghost"
             circle
@@ -947,6 +1046,18 @@ function collect(value: string) {
             </template>
           </SButton>
           <SButton
+            v-if="state.fm"
+            type="cover"
+            variant="ghost"
+            circle
+            :size="48"
+            :aria-label="player.fm.modeTooltip"
+            @click="toolsOpen = 'fm'"
+          >
+            <template #icon><IconLucideRadio /></template>
+          </SButton>
+          <SButton
+            v-else
             type="cover"
             variant="ghost"
             circle
@@ -1043,7 +1154,12 @@ function collect(value: string) {
           </div>
         </Transition>
         <Transition name="drawer">
-          <PlayerTools v-if="toolsOpen" @close="toolsOpen = false" />
+          <PlayerTools
+            v-if="toolsOpen"
+            :radio="toolsOpen === 'fm'"
+            @comments="openComments()"
+            @close="toolsOpen = false"
+          />
         </Transition>
         <Transition name="drawer">
           <div v-if="saving" class="shade" @click.self="saving = false">
@@ -1114,7 +1230,11 @@ function collect(value: string) {
             <Play />
             {{ songList.context.play }}
           </button>
-          <button @click="songAction('playNext')">
+          <button @click="openComments(menuIndex)">
+            <IconLucideMessageCircle />
+            {{ comments.name }}
+          </button>
+          <button v-if="!state.fm" @click="songAction('playNext')">
             <IconLucideListStart />
             {{ songList.context.playNext }}
           </button>
@@ -1135,6 +1255,14 @@ function collect(value: string) {
           >
             <Download />
             {{ prefsText.download }}
+          </button>
+          <button v-if="m.view === 'local' || m.view === 'external'" @click="openCloud(menuIndex)">
+            <IconLucideCloudUpload />
+            {{ cloud.upload.title }}
+          </button>
+          <button v-if="m.view === 'personal' && m.query === 'cloud'" @click="openCloud(menuIndex)">
+            <IconLucideSearch />
+            {{ cloud.match.action }}
           </button>
           <button @click="songAction('like')">
             <Heart />
@@ -1206,6 +1334,17 @@ function collect(value: string) {
           </button>
         </section>
       </div>
+    </Transition>
+    <Transition name="drawer">
+      <CommentSheet v-if="commenting" v-bind="commenting" @close="commenting = undefined" />
+    </Transition>
+    <Transition name="drawer">
+      <CloudActionSheet
+        v-if="cloudRow !== undefined"
+        :row="cloudRow"
+        @close="cloudRow = undefined"
+        @uploaded="picking && back()"
+      />
     </Transition>
     <LibraryActions ref="manager" @open="open" @back="back" />
     <Transition name="toast">

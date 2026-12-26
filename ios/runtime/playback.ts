@@ -1,7 +1,11 @@
 import type { Track } from "@shared/types/player";
 import { isPlatform } from "@shared/types/platform";
+import { Comments } from "./comments";
+import { Radio } from "./radio";
+import { heartSongs, randomLiked } from "./personal";
 import { LyricMatch } from "./lyricMatch";
 import type {
+  Recommendation,
   MobileSleep,
   MobileLyric,
   MobileLayoutMode,
@@ -53,7 +57,7 @@ type Command =
   | MobileCommand
   | {
       type: "thumbnail";
-      view: Collection | "cards" | "tasks";
+      view: Collection | "cards" | "tasks" | "comments";
       index: number;
       revision: number;
       request: string;
@@ -94,6 +98,10 @@ export class PlaybackController {
   private folderRevision = 0;
   private folders: MobileState["folders"];
   private library = new Library();
+  private comments = new Comments();
+  private radio?: Radio;
+  private heartMode = false;
+  private recommendation?: { kind: Recommendation; controller: AbortController };
   private thumbnails = new Map<string, AbortController>();
   private queue = restore<StoredQueue>("queue", {
     entries: [],
@@ -163,11 +171,12 @@ export class PlaybackController {
 
   /** 位置单独落盘，避免定时重写整条队列 */
   private checkpoint() {
+    const saved = this.radio?.saved;
     host.save(
       "progress",
       JSON.stringify({
-        id: this.current?.entryId,
-        position: this.status.position,
+        id: (saved ? saved.entry : this.current)?.entryId,
+        position: saved?.position ?? this.status.position,
         speed: this.speed,
       }),
     );
@@ -187,6 +196,9 @@ export class PlaybackController {
       index: e ? this.queue.entries.indexOf(e) : -1,
       current: e ? summary(e.track, e.entryId) : null,
       mode: this.queue.mode,
+      fm: this.radio?.options,
+      heartMode: this.heartMode,
+      recommending: this.recommendation?.kind,
       position,
       playing,
       duration,
@@ -228,6 +240,7 @@ export class PlaybackController {
   private preload() {
     const { entries, mode } = this.queue;
     if (
+      this.radio ||
       !this.prefs.preloadNextTrack ||
       !this.current ||
       !this.status.playing ||
@@ -319,12 +332,151 @@ export class PlaybackController {
       this.recorded = false;
       this.sources = new PlaybackSources();
       this.requestedQuality = undefined;
+      this.comments.trackChanged();
       this.lyrics.reset();
+    }
+  }
+
+  /** 暂停、切歌和切换账号时撤销未完成的推荐播放意图 */
+  private cancelRecommendation() {
+    this.recommendation?.controller.abort();
+    this.recommendation = undefined;
+  }
+
+  /** 退出 FM 时恢复原队列的播放位置，等待用户继续播放 */
+  private exitRadio(refreshMetadata = true) {
+    this.cancelRecommendation();
+    const saved = this.radio?.saved;
+    this.radio?.close();
+    this.radio = undefined;
+    if (!saved) return;
+    this.discard();
+    this.reset();
+    host.stop();
+    this.current =
+      saved.entry && this.queue.entries.includes(saved.entry) ? saved.entry : this.queue.entries[0];
+    this.intent = this.resume = false;
+    this.status = {
+      playing: false,
+      generation: 0,
+      position: this.current === saved.entry ? saved.position : 0,
+      duration: this.current?.track.duration ?? 0,
+      rate: 0,
+      channels: 0,
+    };
+    this.error = "";
+    this.checkpoint();
+    this.publish();
+    if (refreshMetadata && this.current) this.metadata(this.current);
+  }
+
+  /** 随机挑选本机或红心歌曲，未登录和网络失败时仍可从本机播放 */
+  private async lucky(online: boolean, signal: AbortSignal) {
+    const first = online && Math.random() < 0.5;
+    const pick = () => randomLiked(signal).catch(() => undefined);
+    if (first) {
+      const track = await pick();
+      if (track) return track;
+    }
+    const local = await call<Track[]>("scan", null, signal);
+    return local.length
+      ? local[Math.floor(Math.random() * local.length)]
+      : online && !first
+        ? pick()
+        : undefined;
+  }
+
+  /** 首批推荐成功后再切换，失败或取消均保留原播放 */
+  private async recommend(cmd: Extract<MobileCommand, { type: "recommend" }>) {
+    const { kind, options } = cmd;
+    const account = accountStatus();
+    if (
+      this.interrupted ||
+      this.recommendation ||
+      (kind !== "luck" && !account.signedIn.netease) ||
+      account.accountRevision !== cmd.accountRevision
+    )
+      return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    this.recommendation = { kind, controller };
+    this.publish();
+    try {
+      if (kind === "luck") {
+        const track = await this.lucky(account.signedIn.netease, signal);
+        signal.throwIfAborted();
+        if (!track) throw new Error();
+        if (!this.radio && this.loaded && sameTrack(track, this.current?.track)) {
+          this.cancelRecommendation();
+          if (!this.status.playing) this.dispatch({ type: "play" });
+          else this.publish();
+          return;
+        }
+        const added = this.insert(track, "luck");
+        this.radio?.close();
+        this.radio = undefined;
+        this.heartMode = false;
+        this.choose(added);
+      } else if (kind === "heart") {
+        const tracks = await heartSongs(signal, this.current?.track);
+        signal.throwIfAborted();
+        if (!tracks.length) throw new Error();
+        this.replace(tracks, "heart", 0);
+      } else if (kind === "fm") {
+        const saved = this.radio?.saved ?? { entry: this.current, position: this.status.position };
+        const radio = new Radio(options ?? { mode: "DEFAULT" }, saved);
+        const cancel = () => radio.close();
+        signal.addEventListener("abort", cancel);
+        const song = await radio.next(signal);
+        signal.throwIfAborted();
+        signal.removeEventListener("abort", cancel);
+        if (!this.radio) saved.position = this.status.position;
+        this.radio?.close();
+        this.radio = radio;
+        this.heartMode = false;
+        this.choose(entry(song, "fm"));
+      }
+    } catch {
+      if (signal.aborted) return;
+      this.cancelRecommendation();
+      host.notify(
+        JSON.stringify({
+          type: "notice",
+          message:
+            kind === "luck"
+              ? "曲库里还没有歌曲"
+              : kind === "fm"
+                ? "私人 FM 开启失败，请稍后重试"
+                : "心动模式不可用，请先在 NCM 喜欢歌曲后重试",
+        }),
+      );
+      this.publish();
+    }
+  }
+
+  /** FM 不回绕普通队列，续推失败后停下并保留重试入口 */
+  private async advanceRadio(automatic: boolean) {
+    const radio = this.radio;
+    if (!radio || this.recommendation) return;
+    const controller = new AbortController();
+    this.recommendation = { kind: "fm", controller };
+    this.publish();
+    try {
+      const track = await radio.next(controller.signal);
+      controller.signal.throwIfAborted();
+      this.choose(entry(track, "fm"), automatic);
+    } catch {
+      if (controller.signal.aborted) return;
+      this.reset();
+      this.status.position = 0;
+      this.error = "私人 FM 续推失败，请点下一首重试";
+      this.pause();
     }
   }
 
   /** 从命中的预载槽位或新音源开始一轮播放 */
   private choose(next: Entry, automatic = false) {
+    this.cancelRecommendation();
     let prepared = this.prepared;
     const source = prepared?.sources.current;
     if (
@@ -361,6 +513,10 @@ export class PlaybackController {
 
   /** 曲终尊重单曲循环，跳过坏曲时保留当前顺序，避免在随机队尾重复尝试 */
   private step(delta: number, reason: "manual" | "ended" | "skip" = "manual") {
+    if (this.radio) {
+      if (delta > 0) void this.advanceRadio(reason === "skip");
+      return;
+    }
     const { entries, mode } = this.queue;
     if (!entries.length) return;
     const index = this.current ? entries.indexOf(this.current) : -1;
@@ -527,7 +683,7 @@ export class PlaybackController {
       !unavailable ||
       !this.intent ||
       !this.prefs.skipUnavailable ||
-      this.failures >= Math.min(5, this.queue.entries.length) ||
+      this.failures >= (this.radio ? 5 : Math.min(5, this.queue.entries.length)) ||
       (this.sleep && Date.now() >= this.sleep.deadline)
     ) {
       if (this.failures >= 5) this.error = "连续 5 首无法播放，已停止自动跳过";
@@ -635,6 +791,7 @@ export class PlaybackController {
 
   /** 手动暂停、耳机拔出均撤销自动恢复 */
   private pause() {
+    this.cancelRecommendation();
     this.intent = false;
     this.discard();
     if (this.loading) {
@@ -652,6 +809,10 @@ export class PlaybackController {
 
   /** 清空时同步作废预载、播放意图及可恢复的位置 */
   private clearQueue() {
+    this.heartMode = false;
+    this.cancelRecommendation();
+    this.radio?.close();
+    this.radio = undefined;
     this.queue.entries = [];
     this.queue.order = [];
     this.saveQueue();
@@ -663,6 +824,34 @@ export class PlaybackController {
     host.stop();
     this.checkpoint();
     this.publish();
+  }
+
+  /** 用户主动替换队列时结束 FM，按照原有播放模式建立顺序 */
+  private replace(tracks: Track[], origin: string, index: number) {
+    this.radio?.close();
+    this.radio = undefined;
+    this.heartMode = origin === "heart";
+    if (this.heartMode) this.queue.mode = "list";
+    this.queue.entries = tracks.map((t) => entry(t, origin));
+    this.queue.order = this.queue.entries.map((e) => e.entryId);
+    const selected = this.queue.entries[index];
+    if (this.queue.mode === "shuffle") {
+      this.current = selected;
+      this.shuffle(true);
+    }
+    this.saveQueue();
+    this.choose(selected);
+  }
+
+  /** 下一首与试试手气都插入当前播放位置，并同步保存随机播放前的顺序 */
+  private insert(track: Track, origin: string) {
+    const added = entry(track, origin);
+    const current = this.radio ? this.radio.saved.entry : this.current;
+    const { entries, order } = this.queue;
+    entries.splice(current ? entries.indexOf(current) + 1 : 0, 0, added);
+    order.splice(current ? order.indexOf(current.entryId) + 1 : 0, 0, added.entryId);
+    this.saveQueue();
+    return added;
   }
 
   /** 追加时保留重复条目的独立身份，空队列从首个新增项开始播放 */
@@ -723,30 +912,22 @@ export class PlaybackController {
       return this.publish();
     }
     if (type === "playNext") {
-      const added = entry(track, view);
-      const after = this.current ? entries.indexOf(this.current) + 1 : 0;
-      const ordered = this.current ? this.queue.order.indexOf(this.current.entryId) + 1 : 0;
-      entries.splice(after, 0, added);
-      this.queue.order.splice(ordered, 0, added.entryId);
-      this.saveQueue();
+      if (this.radio) return;
+      const added = this.insert(track, view);
       if (!this.current) return this.choose(added);
     } else if (result) {
       const { list } = result;
       if (type === "append" || type === "appendAll") {
         return this.append(type === "append" ? [track] : list, view);
       } else if (type === "select") {
-        this.queue.entries = list.map((t) => entry(t, view));
-        this.queue.order = this.queue.entries.map((e) => e.entryId);
-        const selected = this.queue.entries[result.index];
-        if (mode === "shuffle") {
-          this.current = selected;
-          this.shuffle(true);
-        }
-        this.saveQueue();
-        return this.choose(selected);
+        return this.replace(list, view, result.index);
       } else return;
     } else {
-      if (type === "select") return this.choose(entries[index]);
+      if (type === "select") {
+        this.radio?.close();
+        this.radio = undefined;
+        return this.choose(entries[index]);
+      }
       if (type === "remove") {
         const [removed] = entries.splice(index, 1);
         this.queue.order = this.queue.order.filter((id) => id !== removed.entryId);
@@ -766,6 +947,48 @@ export class PlaybackController {
   /** 系统、锁屏与页面共用同一命令入口 */
   dispatch(cmd: Command) {
     switch (cmd.type) {
+      case "recommend":
+        return void this.recommend(cmd);
+      case "heartExit":
+        if (
+          this.heartMode &&
+          cmd.entryId === this.current?.entryId &&
+          cmd.accountRevision === accountStatus().accountRevision
+        ) {
+          this.heartMode = false;
+          this.publish();
+        }
+        return;
+      case "fmDislike":
+      case "fmExit":
+        if (
+          !this.radio ||
+          this.current?.entryId !== cmd.entryId ||
+          accountStatus().accountRevision !== cmd.accountRevision
+        )
+          return;
+        if (cmd.type === "fmExit") return this.exitRadio();
+        if (this.recommendation) return;
+        this.radio.dislike(this.status.position);
+        return this.step(1);
+      case "comments": {
+        if ("entryId" in cmd)
+          return void this.comments.load(
+            cmd,
+            this.current?.entryId === cmd.entryId ? this.current.track : undefined,
+          );
+        const { view, revision, row } = cmd;
+        const selection = this.library.selection(view, revision, row);
+        const track =
+          view === "queue" && revision === this.queue.revision
+            ? this.queue.entries[row]?.track
+            : selection?.list[selection.index];
+        return void this.comments.load(cmd, track);
+      }
+      case "cancelComments":
+        return this.comments.cancel(cmd.request);
+      case "cancelCloud":
+        return this.library.cancelCloud(cmd.request);
       case "preference": {
         const { key, value } = cmd;
         if (
@@ -823,7 +1046,10 @@ export class PlaybackController {
         const controller = new AbortController();
         this.thumbnails.set(request, controller);
         const row =
-          view !== "cards" && view !== "tasks" && this.library.selection(view, revision, index);
+          view !== "cards" &&
+          view !== "tasks" &&
+          view !== "comments" &&
+          this.library.selection(view, revision, index);
         const track =
           view === "tasks"
             ? this.offline.thumbnail(revision, index)
@@ -831,11 +1057,13 @@ export class PlaybackController {
               ? this.queue.entries[index]?.track
               : row && row.list[row.index];
         const result =
-          view === "cards"
-            ? this.library.cardCover(revision, index, controller.signal)
-            : track
-              ? fetchCover(track, controller.signal, true)
-              : Promise.resolve(undefined);
+          view === "comments"
+            ? this.comments.thumbnail(revision, index, controller.signal)
+            : view === "cards"
+              ? this.library.cardCover(revision, index, controller.signal)
+              : track
+                ? fetchCover(track, controller.signal, true)
+                : Promise.resolve(undefined);
         void result
           .catch(() => undefined)
           .then((data) => {
@@ -896,6 +1124,10 @@ export class PlaybackController {
         return void this.offline.clean(cmd.type, this.current?.track);
       case "configure": {
         const changed = configure(cmd.accounts);
+        this.comments.cancel();
+        this.cancelRecommendation();
+        if (changed.netease) this.heartMode = false;
+        if (changed.netease && this.radio) this.exitRadio(false);
         this.library.invalidate();
         this.lyrics.cancel();
         const source = this.current?.track.source;
@@ -922,6 +1154,7 @@ export class PlaybackController {
         if (this.current) this.lyrics.publish(this.current);
         return;
       case "detach":
+        this.comments.cancel();
         this.lyrics.cancel();
         return this.library.invalidate();
       case "checkpoint":
@@ -961,6 +1194,7 @@ export class PlaybackController {
           this.library.collect(this.current.track, cmd.type === "collect" ? cmd.name : undefined);
         return this.publish();
       case "mode": {
+        if (this.radio || (this.heartMode && cmd.mode === "shuffle")) return;
         if (this.queue.mode === cmd.mode) return;
         if (cmd.mode === "shuffle") this.shuffle(true);
         else if (this.queue.mode === "shuffle") {

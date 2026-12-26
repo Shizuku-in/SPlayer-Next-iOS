@@ -1,6 +1,8 @@
 import type { LibraryAction, LibraryOptions, MobileCard } from "@shared/types/mobile";
 import type { Track } from "@shared/types/player";
 import type { NeteaseSong } from "@shared/types/platform/netease";
+import songDetail from "@main/apis/netease/modules/song_detail";
+import intelligence from "@main/apis/netease/modules/playmode_intelligence";
 import userAccount from "@main/apis/netease/modules/user_account";
 import userPlaylist from "@main/apis/netease/modules/user_playlist";
 import deleteCloud from "@main/apis/netease/modules/user_cloud_del";
@@ -21,7 +23,7 @@ import { ncm } from "./sources";
 import { compact, ncmCards, playlistSongs, type Catalog, type NcmItem } from "./catalog";
 
 /** 个人资源只使用当前会话返回的账号，不接受页面提供的用户 ID */
-async function profile(signal: AbortSignal) {
+export async function profile(signal: AbortSignal) {
   const { profile } = await ncm(userAccount, {}, signal);
   const user = profile as { userId: number; nickname: string; avatarUrl?: string };
   if (!(user?.userId > 0)) throw new Error();
@@ -65,6 +67,34 @@ async function liked(uid: number, signal: AbortSignal) {
   const { ids } = await ncm(likes, { uid }, signal);
   if (!Array.isArray(ids)) throw new Error();
   return ids.map(Number).filter((id) => Number.isSafeInteger(id) && id > 0);
+}
+
+/** 试试手气只取一首红心歌曲的详情 */
+export async function randomLiked(signal: AbortSignal) {
+  const { userId } = await profile(signal);
+  const ids = await liked(userId, signal);
+  if (!ids.length) return;
+  const id = ids[Math.floor(Math.random() * ids.length)];
+  const { songs } = await ncm(songDetail, { ids: id }, signal);
+  return compact(songsToTracks(songs as NeteaseSong[]))[0];
+}
+
+/** 和桌面一致，优先用当前 NCM 歌曲作为种子，否则随机选一首红心歌曲 */
+export async function heartSongs(signal: AbortSignal, current?: Track) {
+  const { userId: uid } = await profile(signal);
+  const seed = current?.source === "netease" ? current.id : undefined;
+  const [{ special }, ids] = await Promise.all([
+    lists(uid, signal),
+    seed ? [] : liked(uid, signal),
+  ]);
+  const id = seed ?? ids[Math.floor(Math.random() * ids.length)];
+  if (!special || !id) return [];
+  const result = await ncm(intelligence, { id, pid: special }, signal);
+  return compact(
+    songsToTracks(
+      (result.data as { songInfo?: NeteaseSong }[]).flatMap((item) => item.songInfo ?? []),
+    ),
+  );
 }
 
 /** 仅拉取选中的个人分区，云盘容量与曲目来自同一快照 */

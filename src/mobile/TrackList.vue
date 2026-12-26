@@ -4,8 +4,8 @@ import { common, mobile, songList, nav } from "@/i18n/locales/zh-CN.json";
 import type { MobileTrack } from "@shared/types/mobile";
 import { useMobile, time } from "./store";
 
-defineProps<{ title: string }>();
-defineEmits<{ menu: [index: number] }>();
+const props = defineProps<{ title: string; picking?: boolean }>();
+const emit = defineEmits<{ menu: [index: number]; upload: [index: number] }>();
 const m = useMobile();
 const t = mobile.list;
 const { sort, batch } = songList;
@@ -89,7 +89,7 @@ onBeforeUnmount(cancelPress);
 function press(e: PointerEvent, i: number) {
   cancelPress();
   held = false;
-  if (multi.value || m.busy || !e.isPrimary || e.button !== 0) return;
+  if (props.picking || multi.value || m.busy || !e.isPrimary || e.button !== 0) return;
   timer = setTimeout(() => {
     held = true;
     multi.value = true;
@@ -99,7 +99,8 @@ function press(e: PointerEvent, i: number) {
 /** 普通点击播放，多选时只改变选中状态 */
 function tap(e: MouseEvent, i: number) {
   if (held && e.detail) return;
-  if (multi.value) toggle(i);
+  if (props.picking) emit("upload", i);
+  else if (multi.value) toggle(i);
   else m.edit("select", i);
 }
 /** 一次处理一批，按核心确认的下载数量反馈跳过项 */
@@ -189,7 +190,7 @@ async function apply(action: Parameters<typeof m.batch>[0], value?: string) {
         <b>{{ title }}</b>
         <span>{{ m.order?.word ? size : m.total }} 首</span>
         <SButton
-          v-if="size"
+          v-if="size && !picking"
           type="primary"
           variant="secondary"
           round
@@ -249,6 +250,7 @@ async function apply(action: Parameters<typeof m.batch>[0], value?: string) {
           <template v-if="!filtering">{{ field === "none" ? sort.mode : fields[field] }}</template>
         </SButton>
         <SButton
+          v-if="!picking"
           :aria-label="batch.manage"
           class="ml-auto"
           variant="ghost"
@@ -297,7 +299,10 @@ async function apply(action: Parameters<typeof m.batch>[0], value?: string) {
         <small v-if="song.plays">{{ song.plays }}{{ mobile.mine.times }}</small>
         <small v-else-if="song.duration">{{ time(song.duration) }}</small>
       </button>
-      <button v-if="!multi" :aria-label="songList.context.more" @click="$emit('menu', i)">
+      <button v-if="picking" :aria-label="mobile.online.choose" @click="emit('upload', i)">
+        <IconLucideCloudUpload />
+      </button>
+      <button v-else-if="!multi" :aria-label="songList.context.more" @click="$emit('menu', i)">
         <IconLucideEllipsis />
       </button>
     </article>

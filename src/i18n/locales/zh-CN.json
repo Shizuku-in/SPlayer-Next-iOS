@@ -305,6 +305,26 @@
     }
   },
   "mobile": {
+    "online": {
+      "exitHeart": "退出心动模式",
+      "exit": "退出私人 FM",
+      "dislike": "减少推荐",
+      "resume": "回到私人 FM",
+      "commentsFailed": "评论加载失败",
+      "findComments": "用歌名和歌手在 {source} 匹配评论",
+      "source": "评论来源",
+      "uploadHint": "将这首歌的文件和歌曲信息上传到当前 NCM 账号的云盘",
+      "choose": "选择要上传的歌曲",
+      "checking": "正在检查云盘是否已有这首歌",
+      "uploading": "正在上传",
+      "finishing": "正在提交歌曲信息",
+      "uploaded": "已上传到云盘",
+      "instant": "已通过秒传添加到云盘",
+      "matchSearch": "搜索 NCM 歌曲或输入 ID",
+      "reset": "取消匹配",
+      "resetHint": "取消这首云盘歌曲与 NCM 曲库的匹配？",
+      "resetDone": "已取消匹配"
+    },
     "preferences": {
       "appearance": "外观与播放",
       "services": "账号与音源",

@@ -1,3 +1,4 @@
+import { RADAR_PLAYLIST_IDS } from "@shared/defaults/recommend";
 import type { Track } from "@shared/types/player";
 import type { CoverItem } from "@/types/artist";
 import type { NeteaseSong, PersonalFmOptions } from "@shared/types/platform/netease";
@@ -94,17 +95,6 @@ export const fetchRecommendPlaylists = async (loggedIn: boolean): Promise<CoverI
     .slice(0, HOME_GRID_LIMIT)
     .map(playlistToCover);
 };
-
-/** 雷达歌单固定 id（私人 / 会员 / 时光 / 乐迷 / 宝藏 / 新歌 / 神秘） */
-const RADAR_PLAYLIST_IDS = [
-  "3136952023",
-  "8402996200",
-  "5320167908",
-  "5327906368",
-  "5362359247",
-  "5300458264",
-  "5341776086",
-];
 
 /**
  * 雷达歌单

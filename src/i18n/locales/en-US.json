@@ -305,6 +305,26 @@
     }
   },
   "mobile": {
+    "online": {
+      "exitHeart": "Exit Heart Mode",
+      "exit": "Exit Personal FM",
+      "dislike": "Recommend less",
+      "resume": "Return to Personal FM",
+      "commentsFailed": "Could not load comments",
+      "findComments": "Search {source} by title and artist for comments",
+      "source": "Comment source",
+      "uploadHint": "Upload this file and its track information to the current NCM account’s cloud library",
+      "choose": "Select a song to upload",
+      "checking": "Checking for an existing copy",
+      "uploading": "Uploading",
+      "finishing": "Submitting track details",
+      "uploaded": "Uploaded to cloud",
+      "instant": "Added to cloud without uploading again",
+      "matchSearch": "Search NCM songs or enter an ID",
+      "reset": "Remove match",
+      "resetHint": "Remove the link between this cloud song and the NCM catalog?",
+      "resetDone": "Match removed"
+    },
     "preferences": {
       "appearance": "Appearance and playback",
       "services": "Accounts and sources",

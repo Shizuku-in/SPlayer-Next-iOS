@@ -13,6 +13,7 @@ import type {
   MobileCard,
   MobileHome,
   LibraryAction,
+  CloudAction,
   ListOrder,
   LibraryOptions,
   MobilePage,
@@ -154,9 +155,14 @@ export const useMobile = defineStore("mobile", () => {
 
   let change: { request: string; finish: (result?: LibraryOptions) => void } | undefined;
   /** 一次只处理一个资料库操作，等待核心确认后才更新列表 */
-  async function manage(action: LibraryAction, row?: number, value?: string) {
+  async function manage(
+    action: LibraryAction | CloudAction,
+    row?: number,
+    value?: string,
+    cloud?: { request: string; search?: string; candidate?: number },
+  ) {
     if (change || !state.value) return;
-    const id = api.request(++next);
+    const id = cloud?.request ?? api.request(++next);
     const accountRevision = state.value.accountRevision;
     return new Promise<LibraryOptions | undefined>((finish) => {
       change = { request: id, finish };
@@ -167,6 +173,7 @@ export const useMobile = defineStore("mobile", () => {
         view: view.value,
         revision: revision.value,
         accountRevision,
+        ...(cloud?.search ? { search: cloud.search, candidate: cloud.candidate } : {}),
         ...(row === undefined ? {} : { row }),
         ...(value ? { value } : {}),
       });
@@ -261,7 +268,7 @@ export const useMobile = defineStore("mobile", () => {
         const current = change;
         change = undefined;
         if (event.error) notice(event.error);
-        current.finish(event.error ? undefined : (event.options ?? {}));
+        current.finish(event.error || event.cancelled ? undefined : (event.options ?? {}));
         return;
       }
       case "position":

@@ -40,6 +40,11 @@ window.addEventListener("preview", (e) => {
   if (event.type === "state")
     for (const task of event.tasks)
       task.thumbnail = tracks.find((song) => song.title === task.title)?.cover;
+  if (event.type === "comments" && event.data) {
+    event.data.list.forEach((item, i) => {
+      item.avatar = tracks[i + 1].cover;
+    });
+  }
   if (event.type === "page") {
     if (event.profile) event.profile.avatar = tracks[0].cover;
     for (const row of [...event.tracks, ...(event.home?.recent ?? [])])

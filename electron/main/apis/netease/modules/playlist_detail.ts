@@ -3,6 +3,7 @@
  *
  * params:
  * - id  歌单 id
+ * - n   返回曲目上限，省略时取完整列表
  * - s   收藏者数量，默认 8
  *
  * 响应：`{ code, playlist: { id, name, ..., tracks, trackIds }, privileges }`
@@ -17,7 +18,7 @@ import type { NeteaseModule } from "../core/types";
 const playlistDetail: NeteaseModule = (query, request) => {
   const data = {
     id: query.id,
-    n: 100000,
+    n: query.n ?? 100000,
     s: query.s ?? 8,
   };
   return request("/api/v6/playlist/detail", data, createOption(query));

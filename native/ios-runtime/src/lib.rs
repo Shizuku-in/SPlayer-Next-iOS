@@ -1,4 +1,5 @@
 //! Swift 与测试共用的单线程 QuickJS 宿主
+mod cloud;
 mod ffi;
 mod files;
 mod offline;

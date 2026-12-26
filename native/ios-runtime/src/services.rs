@@ -127,6 +127,11 @@ impl Services {
                             "POST",
                             Some("interfacepc.music.163.com"),
                             "/eapi/cloudsearch/pc"
+                                | "/eapi/cloud/upload/check"
+                                | "/eapi/cloud/upload/check/v2"
+                                | "/eapi/cloud/user/song/import"
+                                | "/eapi/upload/cloud/info/v2"
+                                | "/eapi/cloud/pub/v2"
                                 | "/eapi/v6/playlist/detail"
                                 | "/eapi/song/like/get"
                                 | "/eapi/playlist/update/name"
@@ -169,6 +174,11 @@ impl Services {
                                     | "/weapi/user/playlist"
                                     | "/weapi/v1/cloud/get"
                                     | "/weapi/cloud/del"
+                                    | "/weapi/cloud/user/song/match"
+                                    | "/weapi/nos/token/alloc"
+                                    | "/weapi/v1/radio/get"
+                                    | "/weapi/radio/trash/add"
+                                    | "/weapi/playmode/intelligence/list"
                                     | "/weapi/album/sublist"
                                     | "/weapi/artist/sublist"
                                     | "/weapi/playlist/create"
@@ -209,6 +219,7 @@ impl Services {
                                     | "/v2/get_res_privilege/lite"
                                     | "/kmr/v2/albums"
                                     | "/v1/album_audio/lite"
+                                    | "/mcomment/v1/cmtlist"
                                     | "/kmr/v3/author"
                                     | "/kmr/v1/author/albums"
                             )
@@ -226,7 +237,9 @@ impl Services {
                         && [
                             "/weapi/v1/album/",
                             "/weapi/v1/artist/",
-                            "/weapi/artist/albums/"
+                            "/weapi/artist/albums/",
+                            "/weapi/v1/resource/hotcomments/R_SO_4_",
+                            "/weapi/v1/resource/comments/R_SO_4_",
                         ]
                         .iter()
                         .any(|prefix| url
@@ -343,6 +356,9 @@ impl Services {
                     }
                 })
                 .await?;
+            }
+            "cloudInfo" | "cloudUpload" => {
+                return self.cloud(method, serde_json::from_str(input)?).await
             }
             "download" => return self.transfer(serde_json::from_str(input)?).await,
             "lookup" => {

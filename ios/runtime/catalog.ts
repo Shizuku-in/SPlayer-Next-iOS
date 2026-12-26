@@ -1,3 +1,4 @@
+import { RADAR_PLAYLIST_IDS } from "@shared/defaults/recommend";
 import type {
   DiscoveryKind,
   MobilePage,
@@ -269,10 +270,24 @@ export async function dailySongs(signal: AbortSignal) {
   return compact(songsToTracks(songs));
 }
 
+/** 雷达卡片只请求歌单摘要，打开详情时再取完整曲目 */
+async function radarPlaylists(signal: AbortSignal) {
+  const results = await Promise.allSettled(
+    RADAR_PLAYLIST_IDS.map(async (id) => {
+      const { playlist } = await ncm(playlistDetail, { id, n: 1, s: 0 }, signal);
+      return ncmCards("playlist", [playlist as NcmItem])[0];
+    }),
+  );
+  signal.throwIfAborted();
+  return results.flatMap((r) =>
+    r.status === "fulfilled" && r.value ? [{ ...r.value, radar: true }] : [],
+  );
+}
+
 /** 首页各分区独立降级，个人推荐失败后仍可浏览公开内容 */
 export async function discover(signedIn: boolean, signal: AbortSignal) {
   let incomplete = false;
-  const [lists, singers, albums, daily] = await Promise.allSettled([
+  const [lists, singers, albums, daily, radar] = await Promise.allSettled([
     signedIn
       ? ncm(recommend, {}, signal).catch(() => {
           incomplete = true;
@@ -282,15 +297,20 @@ export async function discover(signedIn: boolean, signal: AbortSignal) {
     ncm(topArtists, { limit: 12 }, signal),
     ncm(newAlbums, { limit: 12 }, signal),
     signedIn ? dailySongs(signal) : Promise.resolve([]),
+    signedIn ? radarPlaylists(signal) : Promise.resolve([]),
   ]);
   signal.throwIfAborted();
+  const picks = radar.status === "fulfilled" ? radar.value : [];
   const results = [
     ...ncmCards(
       "playlist",
       lists.status === "fulfilled"
         ? ((lists.value.recommend ?? lists.value.result) as NcmItem[])
         : [],
-    ).slice(0, 12),
+    )
+      .filter((c) => !picks.some((p) => p.id === c.id))
+      .slice(0, 12),
+    ...picks,
     ...ncmCards(
       "artist",
       singers.status === "fulfilled" ? (singers.value.artists as NcmItem[]) : [],
@@ -303,7 +323,10 @@ export async function discover(signedIn: boolean, signal: AbortSignal) {
   return {
     cards: results,
     daily: daily.status === "fulfilled" ? daily.value : [],
-    incomplete: incomplete || [lists, singers, albums, daily].some((r) => r.status === "rejected"),
+    incomplete:
+      incomplete ||
+      (signedIn && !picks.length) ||
+      [lists, singers, albums, daily].some((r) => r.status === "rejected"),
   };
 }
 

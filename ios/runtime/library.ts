@@ -12,6 +12,7 @@ import type {
 } from "@shared/types/mobile";
 import { call, host } from "./host";
 import { localGroups, type Group } from "./groups";
+import { cloudCandidates, matchCloud, uploadCloud } from "./cloud";
 import { personal, manageOnline } from "./personal";
 import {
   accountStatus,
@@ -127,6 +128,8 @@ export class Library {
   private previous = new Map<number, Result>();
   private query?: AbortController;
   private changing?: AbortController;
+  private cloudRequest?: string;
+  private candidates?: { request: string; song: Track; tracks: Track[] };
   private listening = restore("listening", {
     plays: 0,
     duration: 0,
@@ -237,6 +240,8 @@ export class Library {
     this.cancel();
     this.changing?.abort();
     this.changing = undefined;
+    this.cloudRequest = undefined;
+    this.candidates = undefined;
     this.previous.clear();
     this.result = undefined;
   }
@@ -661,6 +666,12 @@ export class Library {
     }
   }
 
+  /** 取消只作用于页面发起的那次云盘请求 */
+  cancelCloud(request: string) {
+    if (this.cloudRequest === request) this.changing?.abort();
+    if (this.candidates?.request === request) this.candidates = undefined;
+  }
+
   /** 修改只接受当前快照，成功后清除返回栈中可能失效的个人数据 */
   async manage(
     cmd: Extract<MobileCommand, { type: "manage" }>,
@@ -682,16 +693,58 @@ export class Library {
       )
         throw new Error();
       this.changing = controller;
+      const selected = row === undefined ? undefined : this.selection(view, revision, row);
       const song =
         row === undefined
           ? undefined
           : view === "queue"
             ? queue[row]?.track
-            : this.selection(view, revision, row)?.list[row];
+            : selected?.list[selected.index];
       if (row !== undefined && !song) throw new Error();
       if (action === "deleteCloud" && (view !== "personal" || data?.query !== "cloud" || !song))
         throw new Error();
-      if (action === "clearHistory" && view === "history") {
+      if (
+        action === "cloudUpload" ||
+        action === "cloudSearch" ||
+        action === "cloudMatch" ||
+        action === "cloudReset"
+      ) {
+        if (!song || !accountStatus().signedIn.netease) throw new Error();
+        this.cloudRequest = request;
+        const signal = controller.signal;
+        if (action === "cloudUpload") {
+          if (view !== "local" && view !== "external") throw new Error();
+          reply.options = await uploadCloud(song, request, signal);
+        } else {
+          if (view !== "personal" || data?.query !== "cloud") throw new Error();
+          if (action === "cloudSearch") {
+            this.candidates = undefined;
+            if (!value || value.length > 120) throw new Error();
+            const tracks = await cloudCandidates(value, signal);
+            signal.throwIfAborted();
+            this.candidates = { request, song, tracks };
+            reply.options = { candidates: tracks.map((t) => summary(t)) };
+            return;
+          }
+          let target: Track | undefined;
+          if (action === "cloudMatch") {
+            const results = this.candidates;
+            if (
+              !results ||
+              results.song !== song ||
+              results.request !== cmd.search ||
+              cmd.candidate === undefined ||
+              !Number.isSafeInteger(cmd.candidate)
+            )
+              throw new Error();
+            target = results.tracks[cmd.candidate];
+            if (!target) throw new Error();
+          }
+          await matchCloud(song, target, signal);
+          this.candidates = undefined;
+        }
+        signal.throwIfAborted();
+      } else if (action === "clearHistory" && view === "history") {
         this.history = [];
         host.save("history", "[]");
       } else if (
@@ -736,9 +789,17 @@ export class Library {
             this.previous.delete(key);
       }
     } catch {
-      reply.error = "操作失败，请检查名称、登录状态和权限后刷新";
+      if (controller.signal.aborted) reply.cancelled = true;
+      else
+        reply.error =
+          action === "cloudUpload"
+            ? "上传失败，请检查文件、网络和云盘权限"
+            : "操作失败，请检查名称、登录状态和权限后刷新";
     } finally {
-      if (this.changing === controller) this.changing = undefined;
+      if (this.changing === controller) {
+        this.changing = undefined;
+        this.cloudRequest = undefined;
+      }
       host.notify(JSON.stringify(reply));
     }
   }

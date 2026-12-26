@@ -1,5 +1,7 @@
 import { parseLyric, toTTML } from "lyric-kit";
 import type { MobileCard, MobileTarget, DiscoveryKind, SearchKind } from "@shared/types/mobile";
+import type { CommentTab, MusicCommentPage } from "@shared/types/comment";
+import type { PersonalFmOptions } from "@shared/types/platform/netease";
 import type { Platform } from "@shared/types/platform";
 import type { Track } from "@shared/types/player";
 
@@ -219,7 +221,11 @@ export async function searchCatalog(
   const word = keyword.toLowerCase();
   const matches = (s: string) => !!word && s.toLowerCase().includes(word);
   if (kind === "song") {
-    const songs = tracks.filter((t) => matches(t.title + t.artists[0].name + t.album?.name));
+    const songs = tracks.filter(
+      (t) =>
+        matches(t.title + t.artists[0].name + t.album?.name) ||
+        matches(t.title + " " + t.artists[0].name),
+    );
     return {
       tracks: songs.slice(offset, offset + pageSize).map((t) => online(t, source)),
       cards: [],
@@ -231,9 +237,16 @@ export async function searchCatalog(
 }
 
 export const dailySongs = async () => tracks.slice(0, 5).map((t) => online(t, "netease"));
+const radar = ["私人雷达", "时光雷达", "宝藏雷达"].map((title, i): MobileCard => ({
+  ...covers("netease", "playlist")[i + 2],
+  title,
+  id: "radar_" + (i + 3),
+  radar: true,
+}));
 export const discover = async () => ({
   cards: [
     ...covers("netease", "playlist"),
+    ...radar,
     ...covers("netease", "artist"),
     ...covers("netease", "album"),
   ],
@@ -252,7 +265,7 @@ export async function loadDetail(target: MobileTarget) {
       header: { ...list.card, trackCount: list.songs.length },
       cards: [],
     };
-  const item = covers(source, kind).find((c) => c.id === id)!;
+  const item = [...covers(source, kind), ...radar].find((c) => c.id === id)!;
   const songs = tracks.filter((t) =>
     kind === "artist"
       ? t.artists[0].name === title
@@ -300,6 +313,7 @@ for (const item of covers("netease", "playlist").slice(1, 3)) {
   myLists.set(item.id, { card: item, songs: tracks.slice(1, 4).map((t) => online(t, "netease")) });
 }
 let cloudTracks = tracks.slice(1, 6);
+const matches = new Map<string, Track>();
 const hearts = new Set(["1", "2", "5"]);
 const saved = new Set(["album1", "artist2", "playlist4"]);
 
@@ -321,7 +335,7 @@ export async function personal(section: string) {
     section === "liked"
       ? tracks.filter((t) => hearts.has(t.id))
       : section === "cloud"
-        ? cloudTracks
+        ? cloudTracks.map((t) => matches.get(t.id) ?? t)
         : [];
   return { profile, cards, tracks: songs.map((t) => online(t, "netease")) };
 }
@@ -381,4 +395,83 @@ export async function serverSongs(card: MobileCard) {
         ? t.album?.name === card.title
         : true,
   );
+}
+
+let station = 0;
+/** 模拟每批三首续推，切换场景时选用不同的起点 */
+export async function radioSongs(options: PersonalFmOptions) {
+  const start = station + (options.submode ? 2 : 0);
+  station = (station + 3) % 6;
+  return [0, 1, 2].map((i) => online(tracks[1 + ((i + start) % 6)], "netease"));
+}
+/** 反馈只在预览中生效 */
+export const dislikeRadio = async () => undefined;
+/** 从当前预览的红心歌曲中随机选取 */
+export async function randomLiked() {
+  const items = tracks.filter((t) => hearts.has(t.id));
+  if (items.length) return online(items[Math.floor(Math.random() * items.length)], "netease");
+  return undefined;
+}
+/** 模拟从红心列表挑选推荐 */
+export async function heartSongs() {
+  return [1, 4, 2, 6].map((i) => online(tracks[i], "netease"));
+}
+
+/** 用两页离线评论验证热门、最新、回复与分页 */
+export async function fetchComments(
+  source: Platform,
+  id: string,
+  tab: CommentTab,
+  page: number,
+): Promise<MusicCommentPage> {
+  const recent = tab === "new";
+  const rows = [
+    ["青屿", "今天又走过了那条靠海的路，刚好听到这首歌。"],
+    ["远山", "前奏一响，就想起了夏天。"],
+    ["山海之间", "喜欢这里轻轻落下的鼓点，戴耳机听很清楚。"],
+    ["晴天", "放学路上听到的，终于找到歌名了。"],
+    ["空谷", "适合坐在慢车上看窗外。"],
+    ["南风", "听了好多次，每次都能听到新的细节。"],
+  ];
+  const list = (recent ? [...rows].reverse() : rows)
+    .slice((page - 1) * 3, page * 3)
+    .map(([userName, text], i) => ({
+      id: source + id + page + i,
+      userName,
+      text,
+      time: Date.now() - (i + 1) * 86400000,
+      likedCount: recent ? i + 1 : 256 - 71 * i,
+      location: ["上海", "浙江", "福建"][i],
+      reply: i === 0 ? [{ id: "reply", userName: "木棉", text: "我也想去海边走走。" }] : undefined,
+    }));
+  return { list, limit: 3, total: rows.length, page };
+}
+
+/** 预览只在内存曲库中按 ID 或关键词查找 */
+export async function cloudCandidates(value: string) {
+  const item = tracks.find((t) => t.id === value);
+  return item
+    ? [online(item, "netease")]
+    : (await searchCatalog("netease", value, "song", 0)).tracks;
+}
+
+/** 映射只保留在预览会话内，可随时恢复原始信息 */
+export async function matchCloud(song: Track, target?: Track) {
+  if (target) matches.set(song.id, { ...target, id: song.id, path: song.path });
+  else matches.delete(song.id);
+}
+
+/** 分阶段报告进度，取消后不再修改示例云盘 */
+export async function uploadCloud(track: Track, request: string, signal: AbortSignal) {
+  const instant = cloudTracks.some((t) => t.id === track.id);
+  if (!instant) {
+    host.notify(JSON.stringify({ type: "cloudStage", request, stage: "uploading" }));
+    for (let i = 1; i <= 5; i++) {
+      await call("delay", 280);
+      signal.throwIfAborted();
+      host.notify(JSON.stringify({ type: "transferProgress", id: request, bytes: i, total: 5 }));
+    }
+    cloudTracks = [track, ...cloudTracks];
+  }
+  return { instant };
 }

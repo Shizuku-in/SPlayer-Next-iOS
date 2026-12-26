@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { createCipheriv, generateKeyPairSync } from "node:crypto";
+import { createCipheriv, createHash, generateKeyPairSync } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { gzipSync } from "node:zlib";
@@ -34,11 +34,35 @@ wave.write("data", 36);
 wave.writeUInt32LE(wave.length - 44, 40);
 let webReports = 0;
 const server = createServer(async (request, response) => {
-  let body = "";
-  for await (const chunk of request) body += chunk;
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) chunks.push(chunk);
+  const raw = Buffer.concat(chunks);
+  const body = raw.toString();
   const params = new URLSearchParams(body);
   const remote = new URL(request.url ?? "/", "http://localhost");
-  if (["/rest/stream", "/Audio/a/stream", "/42"].includes(remote.pathname)) {
+  if (remote.pathname === "/lbs") {
+    response.end(JSON.stringify({ upload: ["https://nos.example.127.net"] }));
+  } else if (remote.pathname === "/jd-musicrep-privatecloud-audio-public/music%2Ftest") {
+    const ok =
+      request.method === "POST" &&
+      !request.headers.cookie &&
+      request.headers["x-nos-token"] === "fixture-only" &&
+      request.headers["content-md5"] === createHash("md5").update(raw).digest("hex") &&
+      Number(request.headers["content-length"]) === raw.length &&
+      raw.subarray(0, 4).toString() === "RIFF";
+    response.writeHead(ok ? 200 : 400).end();
+  } else if (remote.pathname === "/eapi/cloud/upload/check") {
+    const instant = request.headers.cookie?.includes("MUSIC_U=instant");
+    response.end(JSON.stringify({ code: 200, needUpload: !instant, songId: 42 }));
+  } else if (remote.pathname === "/eapi/cloud/upload/check/v2") {
+    response.end(JSON.stringify({ code: 200, data: [{ upload: 0, songId: 42 }] }));
+  } else if (
+    ["/eapi/upload/cloud/info/v2", "/eapi/cloud/pub/v2", "/eapi/cloud/user/song/import"].includes(
+      remote.pathname,
+    )
+  ) {
+    response.end(JSON.stringify({ code: 200, songId: 42 }));
+  } else if (["/rest/stream", "/Audio/a/stream", "/42"].includes(remote.pathname)) {
     const offset = Number(request.headers.range?.match(/^bytes=(\d+)-/)?.[1] ?? 0);
     response.setHeader("Content-Type", "audio/wav");
     response.setHeader("Accept-Ranges", "bytes");
@@ -98,7 +122,14 @@ const server = createServer(async (request, response) => {
     );
   } else if (remote.pathname === "/cgi-bin/musicu.fcg") {
     const query = JSON.parse(body);
-    if (query.req_0) {
+    if (query.request?.method === "GetHotCommentList" && query.request.param.BizId === "42") {
+      const CommentList = {
+        HasMore: 1,
+        Total: 21,
+        Comments: [{ CmId: "7", Content: "QM 热评", SeqNo: "next" }],
+      };
+      response.end(JSON.stringify({ code: 0, request: { code: 0, data: { CommentList } } }));
+    } else if (query.req_0) {
       const filename = query.req_0.param.filename[0];
       const ok =
         request.headers.cookie?.includes("qm_keyst=fresh") && filename === "M500file42.mp3";
@@ -108,6 +139,12 @@ const server = createServer(async (request, response) => {
       const data = query.request?.method === "Login" ? { musickey: "fresh" } : {};
       response.end(JSON.stringify({ code: 0, request: { code: 0, data } }));
     }
+  } else if (
+    remote.pathname === "/mcomment/v1/cmtlist" &&
+    request.method === "POST" &&
+    remote.searchParams.get("mixsongid") === "42"
+  ) {
+    response.end(JSON.stringify({ data: { count: 1, list: [{ id: 8, content: "KG 热评" }] } }));
   } else if (remote.pathname === "/api/v3/search/song") {
     const hash = remote.searchParams.get("keyword") === "试听" ? "trial" : "kg42";
     response.end(
@@ -239,6 +276,36 @@ const server = createServer(async (request, response) => {
       },
       "/weapi/v1/cloud/get": { data: [{ simpleSong: song }], size: 123, maxSize: 1024 },
       "/weapi/cloud/del": {},
+      "/weapi/nos/token/alloc": {
+        result: { token: "fixture-only", objectKey: "music/test", resourceId: 123 },
+      },
+      "/weapi/cloud/user/song/match": {},
+      "/weapi/v1/radio/get": {
+        data: [
+          { ...song, id: 42, name: "FM 第一首" },
+          { ...song, id: 42, name: "重复" },
+          { ...song, id: 43, name: "FM 第二首" },
+        ],
+      },
+      "/weapi/radio/trash/add": {},
+      "/weapi/playmode/intelligence/list": {
+        data: [{ songInfo: { ...song, id: 42, name: "心动推荐" } }],
+      },
+      "/weapi/v1/resource/hotcomments/R_SO_4_42": {
+        total: 21,
+        hotComments: [
+          {
+            commentId: 1,
+            user: { nickname: "听众", avatarUrl: item.picUrl },
+            content: "热门",
+            beReplied: [{ commentId: 2, content: "回复" }],
+          },
+        ],
+      },
+      "/weapi/v1/resource/comments/R_SO_4_42": {
+        total: 1,
+        comments: [{ commentId: 3, content: "最新" }],
+      },
       "/weapi/playlist/create": { id: 22 },
       "/weapi/playlist/remove": { code: 403 },
       "/weapi/song/like":
@@ -262,6 +329,11 @@ const server = createServer(async (request, response) => {
   } else if (request.url === "/eapi/playlist/update/name") {
     response.end(JSON.stringify({ code: 200 }));
   } else if (request.url === "/eapi/v6/playlist/detail") {
+    const query = eapiReqDecrypt(params.get("params") ?? "")?.data as { id: string; n: number };
+    if (query.n === 1) {
+      response.end(JSON.stringify({ code: 200, playlist: { id: Number(query.id), name: "雷达" } }));
+      return;
+    }
     response.end(
       JSON.stringify({
         code: 200,

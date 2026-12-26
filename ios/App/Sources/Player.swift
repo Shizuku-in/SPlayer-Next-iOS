@@ -67,9 +67,9 @@ final class Player: ObservableObject {
     /// 只在主动播放或允许恢复时激活会话
     func send(_ type: String, _ fields: [String: Any] = [:]) {
         guard let runtime else { return }
-        if ["pause", "select", "next", "previous"].contains(type) { canReactivate = false }
+        if ["pause", "select", "next", "previous", "recommend", "fmExit", "fmDislike"].contains(type) { canReactivate = false }
         let startsQueue = currentID == nil && ["append", "appendAll", "playNext"].contains(type)
-        if ["play", "next", "previous", "select"].contains(type) || startsQueue || (fields["allowed"] as? Bool == true && canReactivate) {
+        if ["play", "next", "previous", "select", "recommend", "fmDislike"].contains(type) || startsQueue || (fields["allowed"] as? Bool == true && canReactivate) {
             do {
                 try session.setActive(true)
                 sampleRate = session.sampleRate
@@ -179,6 +179,8 @@ final class Player: ObservableObject {
         }
         playing = event["playing"] as? Bool ?? false
         loading = event["loading"] as? Bool ?? false
+        let radio = event["fm"] != nil
+        MPRemoteCommandCenter.shared().previousTrackCommand.isEnabled = !radio
         guard let track else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             return
@@ -189,8 +191,8 @@ final class Player: ObservableObject {
         lockInfo[MPMediaItemPropertyPlaybackDuration] = (event["duration"] as? Double ?? 0) / 1000
         lockInfo[MPNowPlayingInfoPropertyElapsedPlaybackTime] = (event["position"] as? Double ?? 0) / 1000
         lockInfo[MPNowPlayingInfoPropertyPlaybackRate] = playing ? (event["speed"] as? Double ?? 1) : 0
-        lockInfo[MPNowPlayingInfoPropertyPlaybackQueueIndex] = event["index"]
-        lockInfo[MPNowPlayingInfoPropertyPlaybackQueueCount] = event["count"]
+        lockInfo[MPNowPlayingInfoPropertyPlaybackQueueIndex] = radio ? nil : event["index"]
+        lockInfo[MPNowPlayingInfoPropertyPlaybackQueueCount] = radio ? nil : event["count"]
         MPNowPlayingInfoCenter.default().nowPlayingInfo = lockInfo
     }
 
@@ -243,10 +245,10 @@ final class Player: ObservableObject {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = lockInfo
         case "error":
             if !ready { message = event["message"] as? String ?? "核心初始化失败" }
-        case "suggestions", "transferProgress", "page", "lyricChoice", "lyric", "notice", "managed": break
+        case "suggestions", "comments", "cloudStage", "transferProgress", "page", "lyricChoice", "lyric", "notice", "managed": break
         default: return
         }
-        guard active || type == "suggestions" || type == "page" || type == "lyricChoice" || type == "managed" || type == "error" else { return }
+        guard active || ["suggestions", "comments", "cloudStage", "page", "lyricChoice", "managed", "error"].contains(type) else { return }
         if type != "artwork" { bridge?.deliver(event) }
         if (type == "artwork" || type == "state"), let currentID {
             bridge?.deliverCover(artwork, entryID: currentID)

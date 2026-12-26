@@ -69,6 +69,8 @@ if (process.argv.includes("--dev")) {
               id === "./sources" ||
               id === "./ttml" ||
               id === "./catalog" ||
+              id === "./community" ||
+              id === "./cloud" ||
               id === "./personal")
           )
             return normalizePath(path.join(root, "ios/preview/fixtures.ts"));

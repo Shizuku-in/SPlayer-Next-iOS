@@ -1,3 +1,5 @@
+import type { CommentTab, MusicCommentPage } from "./comment";
+import type { PersonalFmOptions } from "./platform/netease";
 import type { MobilePreferences } from "../defaults/mobile";
 import type { Platform } from "./platform";
 import type { Track } from "./player";
@@ -33,6 +35,7 @@ export type LyricChoice = Partial<MobileLyric> & {
   items?: Pick<MobileTrack, "id" | "title" | "artist" | "duration">[];
   error?: string;
 };
+export type Recommendation = "luck" | "heart" | "fm";
 export type MobileMode = "list" | "one" | "shuffle";
 export type MobileQuality = "sq" | "hq" | "lossless" | "hi-res";
 export type DiscoveryKind = "artist" | "album" | "playlist";
@@ -44,6 +47,7 @@ export interface MobileTarget {
   title: string;
 }
 export interface MobileCard extends MobileTarget {
+  radar?: boolean;
   cover?: string;
   subtitle?: string;
   trackCount: number;
@@ -115,6 +119,9 @@ export interface MobileState {
   index: number;
   current: MobileTrack | null;
   mode: MobileMode;
+  fm?: PersonalFmOptions;
+  heartMode?: boolean;
+  recommending?: Recommendation;
   generation: number;
   playing: boolean;
   loading: boolean;
@@ -172,6 +179,7 @@ export interface MobilePage {
   stats?: { plays: number; duration: number; daily: Record<string, number> };
 }
 
+export type CloudAction = "cloudUpload" | "cloudSearch" | "cloudMatch" | "cloudReset";
 export type LibraryAction =
   | "inspect"
   | "create"
@@ -187,6 +195,8 @@ export type LibraryAction =
   | "clearHistory";
 export interface LibraryOptions {
   queued?: number;
+  candidates?: MobileTrack[];
+  instant?: boolean;
   owned?: boolean;
   removable?: boolean;
   subscribed?: boolean;
@@ -195,10 +205,18 @@ export interface LibraryOptions {
 }
 
 export type MobileEvent =
+  | { type: "comments"; request: string; data?: MusicCommentPage }
+  | { type: "cloudStage"; request: string; stage: "uploading" | "finishing" }
   | { type: "suggestions"; request: string; items: MobileSuggestion[] }
   | { type: "transferProgress"; id: string; bytes: number; total?: number }
   | LyricChoice
-  | { type: "managed"; request: string; error?: string; options?: LibraryOptions }
+  | {
+      type: "managed";
+      request: string;
+      cancelled?: boolean;
+      error?: string;
+      options?: LibraryOptions;
+    }
   | MobileState
   | MobilePage
   | { type: "notice"; message: string }
@@ -208,7 +226,27 @@ export type MobileEvent =
   | { type: "cover"; entryId: string; url: string; sample: string }
   | { type: "error"; message: string; request?: string };
 
+export type CommentTarget =
+  { entryId: string } | { view: Collection; revision: number; row: number };
 export type MobileCommand =
+  | {
+      type: "recommend";
+      accountRevision: number;
+      kind: Recommendation;
+      options?: PersonalFmOptions;
+    }
+  | { type: "fmExit" | "fmDislike" | "heartExit"; entryId: string; accountRevision: number }
+  | ({
+      type: "comments";
+      request: string;
+      accountRevision: number;
+      source: Platform;
+      tab: CommentTab;
+      pageNumber: number;
+      cursor?: string;
+    } & CommentTarget)
+  | { type: "cancelComments"; request: string }
+  | { type: "cancelCloud"; request: string }
   | { type: "routePicker"; x?: number; y?: number }
   | { type: "suggest"; request: string; source: Platform; query: string }
   | { type: "searchHistory"; action: "add" | "remove" | "clear"; word: string }
@@ -302,12 +340,14 @@ export type MobileCommand =
   | {
       type: "manage";
       request: string;
-      action: LibraryAction;
+      action: LibraryAction | CloudAction;
       view: Collection;
       revision: number;
       accountRevision: number;
       row?: number;
       value?: string;
+      search?: string;
+      candidate?: number;
     }
   | { type: "activateFolder"; id: string }
   | { type: "collect"; name: string };

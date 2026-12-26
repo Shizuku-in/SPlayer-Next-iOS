@@ -118,6 +118,45 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         case "accounts": player.showAccounts = true; return
         case "plugins": player.showPlugins = true; return
         case "servers": player.showServers = true; return
+        case "recommend":
+            guard let kind = body["kind"] as? String, ["fm", "heart", "luck"].contains(kind),
+                  let account = body["accountRevision"] as? Int, account >= 0 else { return }
+            args = ["kind": kind, "accountRevision": account]
+            if kind == "fm" {
+                guard let options = body["options"] as? [String: String], let mode = options["mode"],
+                      ["DEFAULT", "FAMILIAR", "EXPLORE", "SCENE_RCMD"].contains(mode) else { return }
+                var parsed = ["mode": mode]
+                if mode == "SCENE_RCMD" {
+                    guard let scene = options["submode"], !scene.isEmpty, scene.count <= 32 else { return }
+                    parsed["submode"] = scene
+                }
+                args["options"] = parsed
+            }
+        case "fmExit", "fmDislike", "heartExit":
+            guard let id = body["entryId"] as? String, id == player.currentID,
+                  let account = body["accountRevision"] as? Int, account >= 0 else { return }
+            args = ["entryId": id, "accountRevision": account]
+        case "comments":
+            guard let request = body["request"] as? String, request.hasPrefix(session + ":"), request.count < 80,
+                  let account = body["accountRevision"] as? Int, account >= 0,
+                  let source = body["source"] as? String, ["netease", "qqmusic", "kugou"].contains(source),
+                  let tab = body["tab"] as? String, ["hot", "new"].contains(tab),
+                  let number = body["pageNumber"] as? Int, (1...1000000).contains(number) else { return }
+            args = ["request": request, "source": source, "tab": tab, "pageNumber": number, "accountRevision": account]
+            if let cursor = body["cursor"] as? String, cursor.count <= 512 { args["cursor"] = cursor }
+            if let id = body["entryId"] as? String, id == player.currentID {
+                args["entryId"] = id
+            } else {
+                guard let view = body["view"] as? String, views.contains(view),
+                      let revision = body["revision"] as? Int, revision >= 0,
+                      let row = body["row"] as? Int, row >= 0 else { return }
+                args["view"] = view
+                args["revision"] = revision
+                args["row"] = row
+            }
+        case "cancelCloud", "cancelComments":
+            guard let request = body["request"] as? String, request.hasPrefix(session + ":"), request.count < 80 else { return }
+            args["request"] = request
         case "copyLyrics":
             guard let id = body["entryId"] as? String, id == player.currentID else { return }
             let text = body["text"] as? String ?? ""
@@ -237,9 +276,16 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
                   let account = body["accountRevision"] as? Int, account >= 0,
                   let action = body["action"] as? String,
                   ["inspect", "create", "rename", "delete", "add", "removeSong", "likeSong",
-                   "unlikeSong", "subscribe", "unsubscribe", "clearHistory", "deleteCloud"].contains(action) else { return }
+                   "unlikeSong", "subscribe", "unsubscribe", "clearHistory", "deleteCloud",
+                   "cloudUpload", "cloudSearch", "cloudMatch", "cloudReset"].contains(action) else { return }
             args = ["view": view, "revision": revision, "accountRevision": account, "action": action, "request": request]
-            if let value = body["value"] as? String, value.count <= 50 { args["value"] = value }
+            if action == "cloudMatch" {
+                guard let search = body["search"] as? String, search.hasPrefix(session + ":"), search.count < 80,
+                      let candidate = body["candidate"] as? Int, (0..<20).contains(candidate) else { return }
+                args["search"] = search
+                args["candidate"] = candidate
+            }
+            if let value = body["value"] as? String, value.count <= (action == "cloudSearch" ? 120 : 50) { args["value"] = value }
             if let row = body["row"] as? Int, row >= 0 { args["row"] = row }
         case "browse":
             guard let view = body["view"] as? String, views.contains(view),
@@ -280,7 +326,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         default: return
         }
         // 只响应前台的明确操作，自动连播和进度更新不触发触感
-        if player.haptics, ["previous", "next", "favorite", "mode"].contains(type), web.window?.windowScene?.activationState == .foregroundActive {
+        if player.haptics, ["previous", "next", "favorite", "mode", "fmDislike"].contains(type), web.window?.windowScene?.activationState == .foregroundActive {
             selectionFeedback.selectionChanged()
         }
         player.send(type, args)
