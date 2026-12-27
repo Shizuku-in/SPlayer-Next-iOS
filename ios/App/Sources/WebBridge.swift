@@ -369,6 +369,8 @@ struct MobileView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
+        // 只有播放器使用固定视口，保持网页控件与原生音频输出按钮对齐
+        config.ignoresViewportScaleLimits = false
         config.websiteDataStore = .nonPersistent()
         config.userContentController.add(context.coordinator, name: "player")
         for scheme in ["cache", "streaming-cover"] {
@@ -377,6 +379,8 @@ struct MobileView: UIViewRepresentable {
         let web = WKWebView(frame: .zero, configuration: config)
         web.scrollView.contentInsetAdjustmentBehavior = .never
         web.scrollView.isScrollEnabled = false
+        web.scrollView.pinchGestureRecognizer?.isEnabled = false
+        web.scrollView.bouncesZoom = false
         web.isOpaque = false
         context.coordinator.mount(web)
         return web

@@ -110,6 +110,23 @@ const split = computed(() => dual.value && sideLyrics.value && !!m.lyric);
 watchEffect(() =>
   document.documentElement.toggleAttribute("data-reduced-motion", reduced.value === "reduce"),
 );
+/** WebKit 轻触后可能继续匹配悬停和焦点，按实际输入方式区分反馈 */
+function trackPointer(event: PointerEvent) {
+  const root = document.documentElement;
+  const input = event.pointerType === "mouse" ? "mouse" : "touch";
+  if (root.dataset.input !== input) root.dataset.input = input;
+}
+useEventListener(document, "pointerover", trackPointer, true);
+useEventListener(document, "pointerdown", trackPointer, true);
+useEventListener(
+  document,
+  ["keydown", "keyup"],
+  () => {
+    delete document.documentElement.dataset.input;
+  },
+  true,
+);
+
 const dark = window.matchMedia("(prefers-color-scheme: dark)");
 const cover = ref(defaultCover);
 const background = ref(defaultCover);

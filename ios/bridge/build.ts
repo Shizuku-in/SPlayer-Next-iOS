@@ -17,7 +17,13 @@ const config: InlineConfig = {
   publicDir: false,
   plugins: [
     vue(),
-    UnoCSS(),
+    UnoCSS({
+      /** 仅真实鼠标或触控板悬停时应用桌面组件的悬停样式 */
+      postprocess(util) {
+        if (util.selector.includes(":hover"))
+          util.selector = ":where(html[data-input=mouse]) " + util.selector;
+      },
+    }),
     AutoImport({ imports: ["vue", "@vueuse/core"], dts: false }),
     Components({
       dirs: ["src/components/ui"],

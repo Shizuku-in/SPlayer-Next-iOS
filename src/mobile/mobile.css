@@ -20,6 +20,11 @@
 * {
   box-sizing: border-box;
   touch-action: manipulation;
+  touch-action: pan-x pan-y;
+}
+:root[data-input="touch"]
+  :is(button, select, [role="button"], [role="switch"], [role="tab"], input[type="range"]):focus {
+  outline: none;
 }
 body,
 h1,
@@ -564,7 +569,7 @@ nav button:not(.active) {
   cursor: pointer;
   touch-action: none;
 }
-.scrub:has(input:focus-visible) .s-slider-thumb {
+:root:not([data-input="touch"]) .scrub:has(input:focus-visible) .s-slider-thumb {
   opacity: 1;
   transform: scale(1);
 }
@@ -604,7 +609,7 @@ nav button:not(.active) {
 .options .active {
   color: var(--ink);
 }
-.options label:has(:focus-visible) {
+:root:not([data-input="touch"]) .options label:has(:focus-visible) {
   outline: 2px solid currentColor;
   border-radius: 50%;
 }
