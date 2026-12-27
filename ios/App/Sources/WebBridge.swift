@@ -369,21 +369,23 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
                  "sample": "data:image/png;base64," + sample.base64EncodedString()])
     }
 
-    /// 使用 WebKit 的结构化参数，歌词和标题不会被拼入脚本
+    /// 结构化传入页面事件，频谱仅允许一帧等待回执
     func deliver(_ event: [String: Any]) {
         guard let page, let web, web.url == index else { return }
         if let request = event["request"] as? String, !request.hasPrefix(page + ":") { return }
-        // 渲染跟不上时直接丢帧，避免旧频谱阻塞状态和操作回执
-        let spectrum = event["type"] as? String == "fftData"
-        if spectrum {
-            guard !sendingSpectrum else { return }
-            sendingSpectrum = true
+        let script = "window.splayerReceive?.(page, event)"
+        let arguments: [String: Any] = ["page": page, "event": event]
+        guard event["type"] as? String == "fftData" else {
+            web.callAsyncJavaScript(script, arguments: arguments, in: nil, in: .page, completionHandler: nil)
+            return
         }
-        web.callAsyncJavaScript("window.splayerReceive?.(page, event)",
-            arguments: ["page": page, "event": event], in: nil, in: .page,
-            completionHandler: spectrum ? { [weak self] _ in
-                if self?.page == page { self?.sendingSpectrum = false }
-            } : nil)
+        guard !sendingSpectrum else { return }
+        sendingSpectrum = true
+        web.callAsyncJavaScript(script, arguments: arguments, in: nil, in: .page,
+            completionHandler: { [weak self] _ in
+                guard let self, self.page == page else { return }
+                self.sendingSpectrum = false
+            })
     }
 
     /// 页面销毁后释放高频订阅，保留播放队列和本曲循环
