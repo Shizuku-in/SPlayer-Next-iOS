@@ -129,8 +129,11 @@ function trackPointer(event: PointerEvent) {
   const input = event.pointerType === "mouse" ? "mouse" : "touch";
   if (root.dataset.input !== input) root.dataset.input = input;
 }
-useEventListener(document, "pointerover", trackPointer, true);
-useEventListener(document, "pointerdown", trackPointer, true);
+// 更换图标会给静止的鼠标补发 pointerover，只有实际移动或按下才切换输入方式
+useEventListener(document, ["pointerdown", "pointermove"], trackPointer, {
+  capture: true,
+  passive: true,
+});
 useEventListener(
   document,
   ["keydown", "keyup"],
