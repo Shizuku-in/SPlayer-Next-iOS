@@ -1,7 +1,5 @@
 <script setup lang="ts">
-import { useSettingsStore } from "@/stores/settings";
-import { useMediaStore } from "@/stores/media";
-import { useStatusStore } from "@/stores/status";
+import type { PlayerSettings } from "@/types/settings";
 import DEFAULT_COVER from "@/assets/images/song.jpg";
 import type { TitaniumRendererOptions } from "@applemusic-like-lyrics/core";
 
@@ -13,29 +11,28 @@ const props = defineProps<{
   visible: boolean;
   /** 允许初始化流体渲染器 */
   active: boolean;
+  expanded: boolean;
+  playing: boolean;
+  hasLyric: boolean;
+  cover?: string | HTMLImageElement;
+  player: Pick<
+    PlayerSettings,
+    | "playerBgType"
+    | "playerBgRenderer"
+    | "playerBgFps"
+    | "playerBgFlowSpeed"
+    | "playerBgRenderScale"
+    | "playerBgFreezeOnPause"
+    | "playerBgBeat"
+  >;
+  titaniumOptions?: Partial<TitaniumRendererOptions>;
 }>();
 
-const media = useMediaStore();
-const settings = useSettingsStore();
-const status = useStatusStore();
-
-const bgType = computed(() => settings.player.playerBgType as string);
-
-/** Titanium 渲染器选项，由设置面板驱动 */
-const titaniumOptions = computed<Partial<TitaniumRendererOptions>>(() => ({
-  paletteAlgorithm: settings.player.playerBgTitaniumPaletteAlgorithm,
-  grain: settings.player.playerBgTitaniumGrain,
-  sparkle: settings.player.playerBgTitaniumSparkle,
-  sheen: settings.player.playerBgTitaniumSheen,
-  metalness: settings.player.playerBgTitaniumMetalness,
-  crestShiftMs: settings.player.playerBgTitaniumCrestShiftMs,
-  dithering: settings.player.playerBgTitaniumDithering,
-}));
-
+const bgType = computed(() => props.player.playerBgType);
 const fluidReady = ref(false);
 const showBlurPreview = ref(true);
 
-watch([() => props.active, bgType, () => settings.player.playerBgRenderer], () => {
+watch([() => props.active, bgType, () => props.player.playerBgRenderer], () => {
   fluidReady.value = false;
   showBlurPreview.value = true;
 });
@@ -53,22 +50,22 @@ const onFluidTransitionEnd = (event: TransitionEvent): void => {
 
 // 流体背景播放态
 const bgPlaying = computed(() => {
-  if (!status.isPlayerExpanded) return false;
-  if (!status.isPlaying && settings.player.playerBgFreezeOnPause) return false;
+  if (!props.expanded) return false;
+  if (!props.playing && props.player.playerBgFreezeOnPause) return false;
   return true;
 });
 
 // 模糊模式：双缓冲层，切歌时交叉淡入淡出
-const initialCover = media.track?.cover || DEFAULT_COVER;
+const coverUrl = computed(() => (typeof props.cover === "string" ? props.cover : props.cover?.src));
 const blurLayers = reactive([
-  { src: initialCover, active: true },
+  { src: coverUrl.value || DEFAULT_COVER, active: true },
   { src: "", active: false },
 ]);
 let currentLayerIndex = 0;
 let preloadImg: HTMLImageElement | null = null;
 let switchToken = 0;
 
-watch([() => media.track?.cover, () => status.isPlayerExpanded], ([newCover, expanded]) => {
+watch([coverUrl, () => props.expanded], ([newCover, expanded]) => {
   const targetCover = newCover || DEFAULT_COVER;
   // 相同不切换
   if (blurLayers[currentLayerIndex].src === targetCover) return;
@@ -98,6 +95,10 @@ watch([() => media.track?.cover, () => status.isPlayerExpanded], ([newCover, exp
       });
     });
   };
+  if (props.cover instanceof HTMLImageElement && props.cover.complete) {
+    switchLayer(targetCover);
+    return;
+  }
   const img = new Image();
   preloadImg = img;
   img.src = targetCover;
@@ -120,14 +121,18 @@ onBeforeUnmount(() => {
 
 <template>
   <!-- 纯色背景 -->
-  <div class="absolute inset-0 overflow-hidden -z-1 bg-solid-wrap">
+  <div
+    aria-hidden="true"
+    class="absolute inset-0 overflow-hidden -z-1 pointer-events-none bg-solid-wrap"
+  >
     <div class="color bg-cover-base" />
   </div>
   <!-- 流体背景就绪前用缩略图铺底 -->
   <div
     v-if="(bgType === 'blur' || bgType === 'animation') && props.visible"
     v-show="showBlurPreview"
-    class="absolute inset-0 overflow-hidden -z-1 bg-blur-wrap"
+    aria-hidden="true"
+    class="absolute inset-0 overflow-hidden -z-1 pointer-events-none bg-blur-wrap"
   >
     <img
       v-for="(layer, index) in blurLayers"
@@ -141,19 +146,20 @@ onBeforeUnmount(() => {
   <!-- 流体背景 -->
   <div
     v-if="bgType === 'animation' && props.active"
-    class="absolute inset-0 overflow-hidden -z-1 bg-fluid-wrap"
+    aria-hidden="true"
+    class="absolute inset-0 overflow-hidden -z-1 pointer-events-none bg-fluid-wrap"
     :class="{ ready: fluidReady }"
     @transitionend="onFluidTransitionEnd"
   >
     <BackgroundRender
-      :album="media.track?.cover || DEFAULT_COVER"
+      :album="props.cover || DEFAULT_COVER"
       :playing="bgPlaying"
-      :fps="settings.player.playerBgFps"
-      :flow-speed="settings.player.playerBgFlowSpeed"
-      :render-scale="settings.player.playerBgRenderScale"
-      :has-lyric="media.parsedLyric.length > 0"
-      :enable-beat="settings.player.playerBgBeat"
-      :render-engine="settings.player.playerBgRenderer"
+      :fps="props.player.playerBgFps"
+      :flow-speed="props.player.playerBgFlowSpeed"
+      :render-scale="props.player.playerBgRenderScale"
+      :has-lyric="hasLyric"
+      :enable-beat="props.playing && props.player.playerBgBeat"
+      :render-engine="props.player.playerBgRenderer"
       :titanium-options="titaniumOptions"
       @ready="fluidReady = true"
     />

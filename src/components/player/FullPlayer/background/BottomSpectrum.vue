@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { useStatusStore } from "@/stores/status";
-import { useSettingsStore } from "@/stores/settings";
 import { getFftFrame } from "@/services/playback";
 import { acquireFft, releaseFft } from "@/services/fftCapture";
 
 interface Props {
+  playing: boolean;
+  barWidth: number;
+  reverse: boolean;
   /** 是否处于活跃状态 */
   show?: boolean;
   /** 高度（px），默认 80 */
@@ -22,8 +23,6 @@ const props = withDefaults(defineProps<Props>(), {
   maxWidth: 1920,
 });
 
-const status = useStatusStore();
-const settings = useSettingsStore();
 const visibility = useDocumentVisibility();
 
 const canvasRef = ref<HTMLCanvasElement | null>(null);
@@ -59,7 +58,7 @@ const resizeCanvas = (): void => {
   canvas.style.width = `${cssWidth}px`;
   canvas.style.height = `${props.height}px`;
   canvas.width = Math.round(cssWidth * dpr);
-  canvas.height = Math.round(props.height * dpr);
+  canvas.height = Math.round((canvas.clientHeight || props.height) * dpr);
   const ctx = canvas.getContext("2d");
   if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 };
@@ -69,12 +68,12 @@ const draw = (): void => {
   const canvas = canvasRef.value;
   const ctx = canvas?.getContext("2d");
   if (!canvas || !ctx) {
-    if (!status.isPlaying) pause();
+    if (!props.playing) pause();
     return;
   }
 
   // 暂停回落阶段跳过新帧读取，让目标自然保持为 0
-  if (status.isPlaying) {
+  if (props.playing) {
     const data = getFftFrame();
     if (data !== lastRef) {
       lastRef = data;
@@ -97,7 +96,7 @@ const draw = (): void => {
   // 处理双声道
   for (let c = 0; c < 2; c++) {
     for (let i = 0; i < FFT_SIZE; i++) {
-      const target = status.isPlaying ? prev[c][i] + (curr[c][i] - prev[c][i]) * t : 0;
+      const target = props.playing ? prev[c][i] + (curr[c][i] - prev[c][i]) * t : 0;
       if (target > display[c][i]) {
         display[c][i] = display[c][i] + (target - display[c][i]) * ATTACK;
       } else {
@@ -107,7 +106,7 @@ const draw = (): void => {
   }
   // 直接写入预分配缓冲区，避免 RAF 热路径产生临时数组
   const channelLength = FFT_SIZE - SKIP_LOW;
-  const reverse = settings.player.reverseSpectrum;
+  const reverse = props.reverse;
   for (let i = 0; i < channelLength; i++) {
     if (reverse) {
       stereoDisplay[channelLength + i] = display[0][FFT_SIZE - 1 - i];
@@ -121,12 +120,12 @@ const draw = (): void => {
   const cssWidth = canvas.clientWidth;
   const cssHeight = canvas.clientHeight;
   const usableLen = channelLength * 2;
-  const barWidth = Math.max(1, settings.player.spectrumBarWidth);
+  const barWidth = Math.max(1, props.barWidth);
   const slotWidth = barWidth + BAR_GAP;
   // 能放下的 bar 数；不再限制 ≤ usableLen，允许过采样（多个相邻 bar 共用一个 bin 的均值）
   const numBars = Math.floor(cssWidth / slotWidth);
   if (numBars === 0) {
-    if (!status.isPlaying) pause();
+    if (!props.playing) pause();
     return;
   }
 
@@ -150,12 +149,13 @@ const draw = (): void => {
     const y = cssHeight - barHeight;
     const x = i * slotWidth;
     ctx.beginPath();
-    ctx.roundRect(x, y, barWidth, barHeight, props.radius);
+    if (ctx.roundRect) ctx.roundRect(x, y, barWidth, barHeight, props.radius);
+    else ctx.rect(x, y, barWidth, barHeight);
     ctx.fill();
   }
 
   // 暂停回落到所有柱子均不可见后彻底停止 RAF
-  if (!status.isPlaying && !hasVisibleBar) {
+  if (!props.playing && !hasVisibleBar) {
     display[0].fill(0);
     display[1].fill(0);
     pause();
@@ -192,7 +192,7 @@ const stopCapture = (): void => {
 
 // 窗口不可见时立即停绘
 watch(
-  [() => status.isPlaying, visibility],
+  [() => props.playing, visibility],
   ([playing, visible]) => {
     if (playing && visible === "visible") {
       startCapture();

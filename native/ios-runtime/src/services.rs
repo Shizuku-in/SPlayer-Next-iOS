@@ -330,10 +330,30 @@ impl Services {
         Ok(STANDARD.encode(jpeg).into())
     }
 
+    /// 按实际消费进度等待 B 点，避免依赖页面计时或 200 毫秒的进度推送
+    async fn loop_boundary(&self, input: &str) -> Result<Value> {
+        let (generation, end_ms): (u64, f64) = serde_json::from_str(input)?;
+        ensure!(end_ms.is_finite() && end_ms > 0.0, "无效的循环终点");
+        loop {
+            let status = self.player.status();
+            if status.generation != generation || status.state != PlayerState::Playing {
+                return Ok(Value::Bool(false));
+            }
+            let remaining = end_ms - status.position * 1000.0;
+            if remaining <= 0.0 {
+                return Ok(Value::Bool(true));
+            }
+            let delay = (remaining / self.player.speed() as f64).clamp(8.0, 2000.0);
+            tokio::time::sleep(Duration::from_millis(delay as u64)).await;
+        }
+    }
+
     /// 解码、开流和扫描都由工作线程执行，位置只在这里转换单位
     pub async fn run(&self, method: &str, input: &str) -> Result<Value> {
         let mut lyric = None;
+        let mut format = None;
         match method {
+            "loopBoundary" => return self.loop_boundary(input).await,
             "plugin" => return self.plugin(serde_json::from_str(input)?).await,
             "delay" => {
                 let ms: u32 = serde_json::from_str(input)?;
@@ -431,6 +451,9 @@ impl Services {
                     .load(source, false, prepared, start)
                     .await?
                     .metadata;
+                format = Some(
+                    json!({"codec":meta.codec, "bitRate":meta.bit_rate, "sourceChannels":meta.channels}),
+                );
                 self.folders.replace(scope);
                 if let Some(id) = prepared_id {
                     self.folders.discard(&id);
@@ -478,7 +501,6 @@ impl Services {
                 self.player.set_normalization_enabled(effects.normalization);
                 self.player.set_pitch_sync(effects.pitch_sync);
                 self.player.set_pitch(effects.pitch);
-                return Ok(Value::Null);
             }
             "speed" => self.player.set_speed(serde_json::from_str(input)?),
             _ => anyhow::bail!("未注册的宿主方法"),
@@ -488,7 +510,15 @@ impl Services {
         Ok(json!({
             "generation": status.generation, "playing": status.state == PlayerState::Playing,
             "position": status.position * 1000.0, "duration": status.duration * 1000.0,
-            "rate":stream.output_sample_rate, "channels":stream.output_channels,"lyric":lyric
+            "rate":stream.output_sample_rate, "channels":stream.output_channels,"lyric":lyric, "format":format,
+            "stream":{
+                "outputSampleRate":stream.output_sample_rate, "outputChannels":stream.output_channels,
+                "outputBits":stream.output_bits, "deviceName":stream.device_name,
+                "sourceSampleRate":stream.source_sample_rate, "sourceBits":stream.source_bits,
+                "isResampling":stream.is_resampling, "isExclusive":stream.is_exclusive,
+                "isEqualizerActive":stream.is_equalizer_active, "isNormalizationActive":stream.is_normalization_active,
+                "isTempoActive":stream.is_tempo_active, "isLimiterActive":stream.is_limiter_active, "speed":stream.speed
+            }
         }))
     }
 }

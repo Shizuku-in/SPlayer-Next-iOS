@@ -4,6 +4,8 @@ import MobileSettings from "./MobileSettings.vue";
 import DownloadTasks from "./DownloadTasks.vue";
 import House from "~icons/lucide/house";
 import PlayerTools from "./PlayerTools.vue";
+import PlayerBackground from "@/components/player/FullPlayer/background/PlayerBackground.vue";
+import BottomSpectrum from "@/components/player/FullPlayer/background/BottomSpectrum.vue";
 import CommentSheet from "./CommentSheet.vue";
 import CloudActionSheet from "./CloudActionSheet.vue";
 import LibraryActions from "./LibraryActions.vue";
@@ -14,6 +16,8 @@ import DetailHeader from "./DetailHeader.vue";
 import DiscoveryGrid from "./DiscoveryGrid.vue";
 import {
   settings,
+  abLoop,
+  quality,
   common,
   cloud,
   comments,
@@ -83,9 +87,18 @@ const reduced = usePreferredReducedMotion();
 const wide = useMediaQuery("(min-width: 720px) and (orientation: landscape)");
 const sideLyrics = ref(true);
 const entered = ref(false);
+const visibility = useDocumentVisibility();
+const visualsActive = computed(
+  () =>
+    entered.value &&
+    m.player &&
+    m.active &&
+    visibility.value === "visible" &&
+    reduced.value !== "reduce",
+);
 const layout = computed(() => m.state?.layout ?? "classic");
 const apple = computed(() => layout.value === "apple");
-const toolsOpen = ref<false | "main" | "fm">(false);
+const toolsOpen = ref<false | "main" | "fm" | "audio" | "loop">(false);
 const commenting = shallowRef<{ song: MobileTrack; target: CommentTarget }>();
 const cloudRow = ref<number>();
 const settingsOpen = ref(false);
@@ -129,7 +142,10 @@ useEventListener(
 
 const dark = window.matchMedia("(prefers-color-scheme: dark)");
 const cover = ref(defaultCover);
-const background = ref(defaultCover);
+// 直接交给流体渲染器，避免再次 fetch 封面或开放网页网络权限
+const fallbackSample = new Image();
+fallbackSample.src = defaultCover;
+const background = shallowRef(fallbackSample);
 let color: string | null = null;
 /** 使用桌面默认色板和封面色，避免加载桌面端的设置及窗口依赖 */
 function applyTheme() {
@@ -147,7 +163,8 @@ watch(
     if (!artwork) {
       // 给下一张封面留出退场时间，快速切歌不闪回默认图
       const fallback = window.setTimeout(() => {
-        cover.value = background.value = defaultCover;
+        cover.value = defaultCover;
+        background.value = fallbackSample;
         color = null;
         applyTheme();
       }, 200);
@@ -161,7 +178,7 @@ watch(
     const [art, pixels] = await Promise.allSettled([image.decode(), sample.decode()]);
     if (m.cover !== artwork) return;
     cover.value = art.status === "fulfilled" ? artwork.url : defaultCover;
-    background.value = pixels.status === "fulfilled" ? artwork.sample : defaultCover;
+    background.value = pixels.status === "fulfilled" ? sample : fallbackSample;
     color = pixels.status === "fulfilled" ? extractColorFromImageElement(sample) : null;
     applyTheme();
   },
@@ -850,11 +867,25 @@ function collect(value: string) {
           reading: lyrics && !dual && layout === 'fullLyric',
         }"
       >
-        <div class="backdrop" aria-hidden="true">
-          <Transition name="fade">
-            <img :key="background" :src="background" decoding="async" alt="" />
-          </Transition>
-        </div>
+        <PlayerBackground
+          visible
+          :expanded="m.player"
+          :active="visualsActive"
+          :playing="state.playing"
+          :has-lyric="!!m.parsed?.lines.length"
+          :cover="background"
+          :player="state.preferences"
+        />
+        <BottomSpectrum
+          v-if="visualsActive && state.preferences.enableSpectrum"
+          class="mobile-spectrum"
+          aria-hidden="true"
+          :playing="state.playing"
+          :show="state.playing"
+          :height="64"
+          :bar-width="state.preferences.spectrumBarWidth"
+          :reverse="state.preferences.reverseSpectrum"
+        />
         <template v-if="fullCover">
           <div class="cover-mask-top" aria-hidden="true" />
           <div class="cover-mask-bottom" aria-hidden="true" />
@@ -873,6 +904,17 @@ function collect(value: string) {
           <button v-if="apple" class="handle" aria-label="收起播放器" @click="m.player = false">
             <span />
           </button>
+          <SButton
+            v-if="state.abLoop.enable"
+            type="cover"
+            variant="ghost"
+            circle
+            :size="44"
+            :aria-label="abLoop.title"
+            @click="toolsOpen = 'loop'"
+          >
+            <template #icon><IconLucideRepeat2 /></template>
+          </SButton>
           <SButton
             type="cover"
             variant="ghost"
@@ -934,9 +976,16 @@ function collect(value: string) {
                   <span>{{ sourceLabel }}</span>
                   <span v-if="state.trial">{{ mobile.playback.trial }}</span>
                   <span v-if="state.switching">{{ mobile.playback.switching }}</span>
-                  <span v-if="state.rate && !state.loading">
-                    {{ state.rate / 1000 }} kHz · {{ state.channels }} 声道
-                  </span>
+                  <button
+                    v-if="state.rate && !state.loading"
+                    :aria-label="quality.outputInfo"
+                    :disabled="!state.audio"
+                    @click="toolsOpen = 'audio'"
+                  >
+                    <span>
+                      {{ state.rate / 1000 }} kHz · {{ state.channels }} {{ quality.channels }}
+                    </span>
+                  </button>
                   <span>{{ m.parsed?.format.toUpperCase() || "NO-LRC" }}</span>
                 </div>
                 <div class="credits">
@@ -1173,7 +1222,7 @@ function collect(value: string) {
         <Transition name="drawer">
           <PlayerTools
             v-if="toolsOpen"
-            :radio="toolsOpen === 'fm'"
+            :initial="toolsOpen"
             @comments="openComments()"
             @close="toolsOpen = false"
           />

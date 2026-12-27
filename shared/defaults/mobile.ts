@@ -1,6 +1,16 @@
 /** iOS 核心和设置表单共用可选值，首项为新安装及升级时的默认值 */
 export const mobileSettings = {
   themeMode: ["system", "light", "dark"],
+  playerBgType: ["blur", "solid", "animation"],
+  playerBgRenderer: ["mesh", "isolation", "titanium"],
+  playerBgFps: [30, 15, 24, 60],
+  playerBgFlowSpeed: [4, 1, 2, 3, 5, 6, 8],
+  playerBgRenderScale: [0.5, 0.25, 0.75, 1],
+  playerBgFreezeOnPause: [true, false],
+  playerBgBeat: [false, true],
+  enableSpectrum: [false, true],
+  reverseSpectrum: [false, true],
+  spectrumBarWidth: [4, 1, 2, 3, 5, 6, 8],
   showLyricInBar: [true, false],
   lyricSize: [100, 85, 115, 130],
   lyricEngine: ["physics", "amll"],

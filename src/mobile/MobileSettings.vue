@@ -3,6 +3,7 @@ import { PLATFORM_SHORT_NAME, type Platform } from "@shared/types/platform";
 import { mobileSettings } from "@shared/defaults/mobile";
 import type { MobileLayoutMode } from "@shared/types/mobile";
 import { mobile, common, settings, download } from "@/i18n/locales/zh-CN.json";
+import VisualPreferences from "./VisualPreferences.vue";
 import LyricPreferences from "./LyricPreferences.vue";
 import { send, useMobile, changePreference as change } from "./store";
 import SettingChoice from "./SettingChoice.vue";
@@ -17,7 +18,7 @@ const playback = [
   { key: "allowTrialPlay", ...settings.allowTrialPlay },
   { key: "skipUnavailable", label: t.skipUnavailable, description: t.skipHint },
 ] as const;
-const lyrics = ref(false);
+const subpage = ref<"lyrics" | "visuals">();
 const confirmClear = ref(false);
 const layouts: MobileLayoutMode[] = ["classic", "fullCover", "fullLyric", "apple"];
 const accounts = computed(() =>
@@ -42,16 +43,19 @@ function size(n?: number) {
 
 <template>
   <div class="settings-page" role="dialog" aria-modal="true" :aria-label="settings.title">
-    <header v-if="lyrics" class="bar">
-      <button aria-label="返回" @click="lyrics = false"><IconLucideChevronLeft /></button>
-      <h1>{{ settings.group.lyric }}</h1>
+    <header v-if="subpage" class="bar">
+      <button aria-label="返回" @click="subpage = undefined"><IconLucideChevronLeft /></button>
+      <h1>{{ subpage === "lyrics" ? settings.group.lyric : mobile.visuals.title }}</h1>
     </header>
     <header v-else class="bar">
       <button :aria-label="common.close" @click="emit('close')"><IconLucideChevronLeft /></button>
       <h1>{{ settings.title }}</h1>
     </header>
-    <div v-if="lyrics" class="settings-list"><LyricPreferences /></div>
-    <div v-show="!lyrics" class="settings-list">
+    <div v-if="subpage" class="settings-list">
+      <LyricPreferences v-if="subpage === 'lyrics'" />
+      <VisualPreferences v-else />
+    </div>
+    <div v-show="!subpage" class="settings-list">
       <SettingsGroup :title="t.appearance">
         <SettingChoice
           v-slot="{ value }"
@@ -73,7 +77,13 @@ function size(n?: number) {
         >
           {{ settings.playerLayout[value] }}
         </SettingChoice>
-        <button class="setting" @click="lyrics = true">
+        <button class="setting" @click="subpage = 'visuals'">
+          <IconLucideAudioLines />
+          {{ mobile.visuals.title }}
+          <span>{{ settings.playerBgType[prefs.playerBgType] }}</span>
+          <IconLucideChevronRight />
+        </button>
+        <button class="setting" @click="subpage = 'lyrics'">
           <IconLucideCaptions />
           {{ settings.group.lyric }}
           <span>{{ settings.lyricEngine[prefs.lyricEngine] }} · {{ prefs.lyricSize }}%</span>

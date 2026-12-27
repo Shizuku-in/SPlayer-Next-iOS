@@ -1,4 +1,5 @@
-import type { Track } from "@shared/types/player";
+import type { AudioStreamInfo, Track } from "@shared/types/player";
+import { AbLoop } from "./abLoop";
 import { isPlatform } from "@shared/types/platform";
 import { Comments } from "./comments";
 import { Radio } from "./radio";
@@ -7,6 +8,7 @@ import { LyricMatch } from "./lyricMatch";
 import type {
   Recommendation,
   MobileSleep,
+  MobileAudioFormat,
   MobileLyric,
   MobileLayoutMode,
   MobileQuality,
@@ -46,6 +48,8 @@ interface Status {
   rate: number;
   channels: number;
   lyric?: MobileLyric;
+  format?: MobileAudioFormat;
+  stream?: AudioStreamInfo;
 }
 interface StoredQueue {
   entries: Entry[];
@@ -139,6 +143,9 @@ export class PlaybackController {
   private lyrics = new LyricMatch(this.prefs);
   private requestedQuality?: MobileQuality;
   private switching = false;
+  private format?: MobileAudioFormat;
+  private loop = new AbLoop();
+  private pendingSeeks = 0;
   private sleep?: MobileSleep;
   private timer?: AbortController;
   private options = restore<{ layout: MobileLayoutMode; effects: MobileEffects }>("playerOptions", {
@@ -205,6 +212,11 @@ export class PlaybackController {
       generation,
       rate,
       channels,
+      abLoop: this.loop.state,
+      audio:
+        this.loaded && this.status.stream && this.format
+          ? { ...this.status.stream, ...this.format }
+          : undefined,
       speed: this.speed,
       loading: this.loading,
       error: this.error,
@@ -241,6 +253,7 @@ export class PlaybackController {
     const { entries, mode } = this.queue;
     if (
       this.radio ||
+      this.loop.state.enable ||
       !this.prefs.preloadNextTrack ||
       !this.current ||
       !this.status.playing ||
@@ -314,6 +327,9 @@ export class PlaybackController {
 
   /** 终止与当前目标冲突的任务，迟到事件不得覆盖新曲 */
   private reset(sameRound = false) {
+    this.loop.cancel();
+    this.pendingSeeks = 0;
+    this.format = undefined;
     this.switching = this.skipping = false;
     this.early = undefined;
     this.library.tick(false);
@@ -326,6 +342,7 @@ export class PlaybackController {
     this.loading = this.loaded = this.status.playing = false;
     scrobble.onState(false);
     if (!sameRound) {
+      this.loop = new AbLoop();
       scrobble.onStopped();
       void this.session?.stop();
       this.session = undefined;
@@ -547,6 +564,23 @@ export class PlaybackController {
       .catch(() => {});
   }
 
+  /** 仅在当前解码代次稳定播放时计时，暂停、拖动和切歌会取消等待 */
+  private watchLoop() {
+    if (!this.status.playing || !this.intent || this.pendingSeeks) return;
+    this.loop.watch(this.status.generation, () => this.repeatSection());
+  }
+
+  /** 曲尾和 B 点可能在同一帧到达，定位完成前不能再触发一次 */
+  private repeatSection() {
+    const { pointA, enable } = this.loop.state;
+    if (!enable || pointA === null || this.pendingSeeks || !this.intent) return;
+    if (this.sleep && Date.now() >= this.sleep.deadline) {
+      if (!this.sleep.waitEnd) this.stopForSleep();
+      return;
+    }
+    this.schedule("seek", pointA);
+  }
+
   /** 串行提交引擎操作，暂停立即生效，取链和预载可独立取消 */
   private schedule(
     action: "play" | "seek" | "route" | "speed",
@@ -556,6 +590,8 @@ export class PlaybackController {
   ) {
     const e = this.current;
     if (!e) return;
+    this.loop.cancel();
+    if (action === "seek") this.pendingSeeks++;
     const epoch = this.epoch;
     const signal = this.active.signal;
     this.error = "";
@@ -599,6 +635,10 @@ export class PlaybackController {
             this.sources = sources;
             this.requestedQuality = change.quality;
           }
+          this.format = state.format;
+          const { pointA, pointB } = this.loop.state;
+          if ((pointA ?? 0) > state.duration || (pointB ?? 0) > state.duration)
+            this.loop = new AbLoop();
           this.loaded = fresh = true;
           this.session ??= source.session;
           if (!this.recorded) this.metadata(e, state.lyric);
@@ -615,6 +655,7 @@ export class PlaybackController {
           state = await call<Status>("play", null, signal);
         if (epoch !== this.epoch) return;
         if (state) this.status = state;
+        if (action === "seek") this.pendingSeeks--;
         const early = this.early;
         this.early = undefined;
         if (early && early.generation === this.status.generation && this.intent)
@@ -633,6 +674,7 @@ export class PlaybackController {
         }
         this.checkpoint();
         this.publish();
+        this.watchLoop();
         this.preload();
       })
       .catch((error: Error) => {
@@ -710,7 +752,8 @@ export class PlaybackController {
     this.pending = this.pending
       .then(async () => {
         this.discard();
-        await call("effects", effects);
+        const { stream, generation } = await call<Status>("effects", effects);
+        if (this.loaded && generation === this.status.generation) this.status.stream = stream;
         this.options.effects = effects;
         host.save("playerOptions", JSON.stringify(this.options));
         this.preload();
@@ -732,6 +775,8 @@ export class PlaybackController {
         .then(() => {
           if (timer.signal.aborted) return;
           if (waitEnd) {
+            this.loop.cancel();
+            this.loop.state.enable = false;
             this.discard();
             this.publish();
           } else this.stopForSleep();
@@ -791,6 +836,7 @@ export class PlaybackController {
 
   /** 手动暂停、耳机拔出均撤销自动恢复 */
   private pause() {
+    this.loop.cancel();
     this.cancelRecommendation();
     this.intent = false;
     this.discard();
@@ -947,6 +993,15 @@ export class PlaybackController {
   /** 系统、锁屏与页面共用同一命令入口 */
   dispatch(cmd: Command) {
     switch (cmd.type) {
+      case "fft":
+        return host.fft(cmd.enabled === true);
+      case "abLoop":
+        if (cmd.entryId !== this.current?.entryId || !this.status.duration || this.skipping) return;
+        this.loop.edit(cmd.action, this.status.duration, cmd.value);
+        if (this.loop.state.enable) this.discard();
+        else this.preload();
+        this.watchLoop();
+        return this.publish();
       case "recommend":
         return void this.recommend(cmd);
       case "heartExit":
@@ -1154,6 +1209,7 @@ export class PlaybackController {
         if (this.current) this.lyrics.publish(this.current);
         return;
       case "detach":
+        host.fft(false);
         this.comments.cancel();
         this.lyrics.cancel();
         return this.library.invalidate();
@@ -1271,9 +1327,16 @@ export class PlaybackController {
         this.early = { type, generation, position, reason };
       return;
     }
+    if (this.pendingSeeks && (type === "ended" || type === "position")) return;
     if (type === "position") {
       if (this.sleep && !this.sleep.waitEnd && Date.now() >= this.sleep.deadline)
         return this.stopForSleep();
+      if (
+        this.loop.state.enable &&
+        this.loop.state.pointB !== null &&
+        position >= this.loop.state.pointB
+      )
+        return this.repeatSection();
       if (position > this.status.position) this.failures = 0;
       this.status.position = position;
       if (this.prepared?.waiting && this.status.duration - position <= URL_PRELOAD_MS * this.speed)
@@ -1290,6 +1353,7 @@ export class PlaybackController {
   /** 仅处理已归属到本曲的终止事件，定时关闭优先于自动接续 */
   private finish(type: string, position: number, reason: string) {
     if (this.sleep && Date.now() >= this.sleep.deadline) return this.stopForSleep(type === "ended");
+    if (type === "ended" && this.loop.state.enable) return this.repeatSection();
     if (type === "ended" && this.intent) this.step(1, "ended");
     else if (type === "failure" || type === "sourceError") {
       if (type === "sourceError" && Number.isFinite(position) && position >= 0)

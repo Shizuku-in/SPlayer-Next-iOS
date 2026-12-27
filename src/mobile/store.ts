@@ -23,7 +23,13 @@ import type {
 
 import { common, mobile } from "@/i18n/locales/zh-CN.json";
 import { api } from "../../ios/bridge";
-import { setPlaying, setDuration, setSpeed, setCurrentTime } from "@/services/playback";
+import {
+  setPlaying,
+  setDuration,
+  setSpeed,
+  setCurrentTime,
+  setFftFrame,
+} from "@/services/playback";
 
 export const send = api.send;
 
@@ -38,6 +44,7 @@ export function changePreference<K extends keyof MobilePreferences>(
 /** 仅镜像核心确认的状态，不在页面启动或恢复时重播 */
 export const useMobile = defineStore("mobile", () => {
   const state = shallowRef<MobileState>();
+  const active = ref(true);
   const progress = shallowRef<Extract<MobileEvent, { type: "transferProgress" }>>();
   const cover = shallowRef<Extract<MobileEvent, { type: "cover" }>>();
   const current = computed(() => state.value?.current);
@@ -245,6 +252,7 @@ export const useMobile = defineStore("mobile", () => {
           );
         }
         if (old && old.accountRevision !== event.accountRevision) profile.value = undefined;
+        if (!event.playing || old?.generation !== event.generation) setFftFrame([], []);
         state.value = event;
         if (!event.current) player.value = false;
         setPlaying(event.playing);
@@ -269,6 +277,25 @@ export const useMobile = defineStore("mobile", () => {
         change = undefined;
         if (event.error) notice(event.error);
         current.finish(event.error || event.cancelled ? undefined : (event.options ?? {}));
+        return;
+      }
+      case "visibility":
+        active.value = event.active;
+        if (!event.active) setFftFrame([], []);
+        return;
+      case "fftData": {
+        if (
+          !active.value ||
+          !player.value ||
+          !state.value?.playing ||
+          event.generation !== state.value.generation
+        )
+          return;
+        // 原生双声道各 128 个幅度，直接供桌面绘制组件逐帧读取
+        const frame = atob(event.data);
+        if (frame.length !== 256) return;
+        const values = Array.from(frame, (v) => v.charCodeAt(0) / 255);
+        setFftFrame(values.slice(0, 128), values.slice(128));
         return;
       }
       case "position":
@@ -371,6 +398,7 @@ export const useMobile = defineStore("mobile", () => {
 
   return {
     state,
+    active,
     progress,
     profile,
     stats,

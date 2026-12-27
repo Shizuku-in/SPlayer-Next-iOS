@@ -9,6 +9,7 @@ declare const __splayerHost: {
   random(length: number): string;
   url(input: string, base: string): string;
   now(): number;
+  fft(enabled: boolean): void;
   pause(): void;
   stop(): void;
   discard(id: string): void;

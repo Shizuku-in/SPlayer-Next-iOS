@@ -28,7 +28,8 @@ final class Player: ObservableObject {
     private(set) var currentID: String?
     private var playing = false
     private var loading = false
-    private var active = true
+    private(set) var active = true
+    private var wantsSpectrum = false
     private var needsUnlock = false
     private var ready = false
     private var lastPosition = 0.0
@@ -104,14 +105,17 @@ final class Player: ObservableObject {
         }
     }
 
-    /// 耳机断开优先暂停，仅在路由实际输出格式变化时重建
+    /// 耳机断开优先暂停，同格式路由切换只刷新设备名称
     func routeChanged(_ notification: Notification) {
         guard let reason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt else { return }
         if reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
             send("pause")
         }
-        guard currentID != nil, session.outputNumberOfChannels > 0,
-              sampleRate != session.sampleRate || channels != session.outputNumberOfChannels else { return }
+        guard currentID != nil, session.outputNumberOfChannels > 0 else { return }
+        guard sampleRate != session.sampleRate || channels != session.outputNumberOfChannels else {
+            if active { send("snapshot") }
+            return
+        }
         sampleRate = session.sampleRate
         channels = session.outputNumberOfChannels
         send("route")
@@ -137,9 +141,17 @@ final class Player: ObservableObject {
         if needsUnlock { configureAccounts() }
     }
 
+    /// 前台页面按需订阅，切后台后即使页面来不及卸载也要停采
+    func spectrum(_ enabled: Bool) {
+        wantsSpectrum = enabled
+        send("fft", ["enabled": active && enabled])
+    }
+
     /// 进入后台停止向页面推送，系统播放信息仍由核心事件更新
     func visibility(_ visible: Bool) {
         active = visible
+        if wantsSpectrum { send("fft", ["enabled": visible]) }
+        bridge?.deliver(["type": "visibility", "active": visible])
         if ready { send(visible ? "snapshot" : "checkpoint") }
     }
 
@@ -198,7 +210,7 @@ final class Player: ObservableObject {
 
     /// 封面数据留在原生端，每次切歌作废旧 URL
     func receive(_ json: String) {
-        guard let event = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+        guard var event = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
               let type = event["type"] as? String else { return }
         switch type {
         case "ready":
@@ -219,7 +231,13 @@ final class Player: ObservableObject {
         case "reportSkipped":
             NSLog("NCM 网页会话不可用或上报失败，已跳过本次记录")
             return
+        case "fftData":
+            guard active, playing, wantsSpectrum else { return }
         case "state":
+            if var audio = event["audio"] as? [String: Any], let port = session.currentRoute.outputs.first {
+                audio["deviceName"] = port.portName
+                event["audio"] = audio
+            }
             haptics = (event["preferences"] as? [String: Any])?["haptics"] as? Bool ?? true
             updateLockScreen(event)
         case "thumbnail":

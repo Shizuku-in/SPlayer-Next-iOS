@@ -1,8 +1,9 @@
+import type { AbLoopState, AbLoopAction } from "./abLoop";
 import type { CommentTab, MusicCommentPage } from "./comment";
 import type { PersonalFmOptions } from "./platform/netease";
 import type { MobilePreferences } from "../defaults/mobile";
 import type { Platform } from "./platform";
-import type { Track } from "./player";
+import type { AudioStreamInfo, Track } from "./player";
 import type { LyricMatchSource } from "./lyrics";
 
 export type MobileLayoutMode = "classic" | "fullCover" | "fullLyric" | "apple";
@@ -111,6 +112,11 @@ export interface MobileStorage {
   cacheBytes: number;
   downloadBytes: number;
 }
+export interface MobileAudioFormat {
+  codec: string;
+  bitRate: number;
+  sourceChannels: number;
+}
 export interface MobileState {
   type: "state";
   sequence: number;
@@ -130,6 +136,8 @@ export interface MobileState {
   speed: number;
   rate: number;
   channels: number;
+  audio?: AudioStreamInfo & MobileAudioFormat;
+  abLoop: AbLoopState;
   favorite: boolean;
   playlists: string[];
   searchHistory: string[];
@@ -220,6 +228,8 @@ export type MobileEvent =
   | MobileState
   | MobilePage
   | { type: "notice"; message: string }
+  | { type: "fftData"; generation: number; data: string }
+  | { type: "visibility"; active: boolean }
   | { type: "position"; generation: number; position: number }
   | ({ type: "lyric"; entryId: string } & MobileLyric)
   | { type: "lyricCopied"; entryId: string; ok: boolean }
@@ -229,6 +239,8 @@ export type MobileEvent =
 export type CommentTarget =
   { entryId: string } | { view: Collection; revision: number; row: number };
 export type MobileCommand =
+  | { type: "fft"; enabled: boolean }
+  | { type: "abLoop"; entryId: string; action: AbLoopAction; value?: number }
   | {
       type: "recommend";
       accountRevision: number;

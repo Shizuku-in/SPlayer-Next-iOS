@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import {
+  abLoop,
   autoClose,
+  quality as qualityText,
   comments,
   common,
   equalizer,
@@ -24,6 +26,13 @@ import {
 import { send, time, useMobile } from "./store";
 import FmModeChoices from "@/components/modals/FmModeChoices.vue";
 import type { PersonalFmMode, PersonalFmSubMode } from "@shared/types/platform/netease";
+import { getCurrentTime } from "@/services/playback";
+import { formatTimeWithDeci } from "@/utils/time";
+import type { AbLoopAction } from "@shared/types/abLoop";
+import AbLoopPanel from "@/components/modals/AbLoopPanel.vue";
+import AudioInfo from "./AudioInfo.vue";
+import PlaybackProgress from "./PlaybackProgress.vue";
+import VisualPreferences from "./VisualPreferences.vue";
 import CopyLyrics from "./CopyLyrics.vue";
 import LyricPreferences from "./LyricPreferences.vue";
 import LyricPicker from "./LyricPicker.vue";
@@ -34,6 +43,9 @@ const titles = {
   main: t.title,
   fm: player.fm.modeSettings,
   layout: settings.playerLayout.label,
+  visuals: mobile.visuals.title,
+  loop: abLoop.title,
+  audio: qualityText.outputInfo,
   lyrics: t.lyrics,
   display: settings.group.lyric,
   copy: player.copyLyric.title,
@@ -41,8 +53,8 @@ const titles = {
   effects: equalizer.title,
   sleep: autoClose.title,
 };
-const props = defineProps<{ radio?: boolean }>();
-const panel = ref<keyof typeof titles>(props.radio ? "fm" : "main");
+const props = defineProps<{ initial: "main" | "fm" | "audio" | "loop" }>();
+const panel = ref<keyof typeof titles>(props.initial);
 const radioMode = ref<PersonalFmMode>(m.state?.fm?.mode ?? "DEFAULT");
 const scene = ref<PersonalFmSubMode>(m.state?.fm?.submode ?? "EXERCISE");
 /** 沿用桌面选择逻辑，场景模式选中具体标签后生效 */
@@ -64,6 +76,18 @@ const modes: MobileLayoutMode[] = ["classic", "fullCover", "fullLyric", "apple"]
 const qualities: Record<MobileQuality, string> = t.qualityNames;
 const entryId = m.current!.entryId!;
 const online = isPlatform(m.current?.source);
+const range = computed(() => {
+  const loop = m.state?.abLoop;
+  if (!loop?.enable || loop.pointA === null || loop.pointB === null) return "";
+  return formatTimeWithDeci(loop.pointA) + " – " + formatTimeWithDeci(loop.pointB);
+});
+
+/** 取落指时的播放时钟，微调交给核心按已确认的标记累加 */
+function editLoop(action: AbLoopAction, delta?: number) {
+  const value =
+    action === "setA" || action === "setB" ? Math.min(m.state!.duration, getCurrentTime()) : delta;
+  send({ type: "abLoop", entryId, action, ...(value === undefined ? {} : { value }) });
+}
 const minutes = ref(m.state?.sleep?.minutes ?? 30);
 const waitEnd = ref(m.state?.sleep?.waitEnd ?? false);
 const now = ref(Date.now());
@@ -137,6 +161,18 @@ function setTimer(duration: number) {
           <small>{{ settings.playerLayout[m.state.layout] }}</small>
           <IconLucideChevronRight />
         </button>
+        <button @click="panel = 'visuals'">
+          <IconLucideActivity />
+          {{ titles.visuals }}
+          <small>{{ settings.playerBgType[m.state.preferences.playerBgType] }}</small>
+          <IconLucideChevronRight />
+        </button>
+        <button :disabled="!m.state.duration || m.state.loading" @click="panel = 'loop'">
+          <IconLucideRepeat2 />
+          {{ titles.loop }}
+          <small>{{ range }}</small>
+          <IconLucideChevronRight />
+        </button>
         <button @click="panel = 'lyrics'">
           <IconLucideTextQuote />
           {{ titles.lyrics }}
@@ -164,6 +200,12 @@ function setTimer(duration: number) {
                 : qualities[m.state.requestedQuality ?? m.state.quality]
             }}
           </small>
+          <IconLucideChevronRight />
+        </button>
+        <button :disabled="!m.state.audio" @click="panel = 'audio'">
+          <IconLucideInfo />
+          {{ titles.audio }}
+          <small>{{ m.state.audio?.codec.toUpperCase() }}</small>
           <IconLucideChevronRight />
         </button>
         <button @click="panel = 'effects'">
@@ -213,6 +255,16 @@ function setTimer(duration: number) {
           <IconLucideCheck v-if="m.state.layout === mode" class="ml-auto" />
         </button>
       </template>
+      <VisualPreferences v-else-if="panel === 'visuals'" />
+      <AudioInfo v-else-if="panel === 'audio'" />
+      <div v-else-if="panel === 'loop'" class="loop">
+        <PlaybackProgress />
+        <AbLoopPanel
+          :loop="m.state.abLoop"
+          :label="(key) => abLoop[key].replace('{n}', '0.1')"
+          @action="editLoop"
+        />
+      </div>
       <LyricPreferences v-else-if="panel === 'display'" />
       <CopyLyrics v-else-if="panel === 'copy'" @close="emit('close')" />
       <LyricPicker v-else-if="panel === 'lyrics'" @close="emit('close')" />
@@ -388,7 +440,7 @@ function setTimer(duration: number) {
 .tools .sheet {
   --s-primary: var(--s-cover);
   --s-on-primary: 32 32 36;
-  --s-field: 55 55 60;
+  --s-surface-bright: 72 72 78;
   --s-surface-panel: 48 48 52;
   --s-outline-variant: 145 145 154;
   color-scheme: dark;
@@ -397,6 +449,27 @@ function setTimer(duration: number) {
   max-height: calc(88dvh - var(--top));
   padding-inline: max(20px, env(safe-area-inset-left)) max(20px, env(safe-area-inset-right));
   overscroll-behavior: contain;
+}
+.loop {
+  --s-surface-panel: 24 24 28;
+}
+.loop :deep(.timeline) {
+  width: 100%;
+  margin: 0 0 12px;
+}
+.loop :deep([role="group"]) {
+  display: grid;
+  grid-template-columns: 1.5fr 1fr 1fr 1fr;
+}
+.loop :deep(.s-button) {
+  min-width: 0;
+  min-height: 44px;
+  padding-inline: 2px;
+}
+.loop :deep([role="switch"]) {
+  min-width: 40px;
+  min-height: 22px;
+  justify-content: flex-start;
 }
 .copying {
   display: flex;

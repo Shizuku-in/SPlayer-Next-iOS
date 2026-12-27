@@ -1203,3 +1203,91 @@ fn pipewire_radio_and_comments() {
     assert_eq!(normal["queueRevision"], heart["queueRevision"]);
     assert_eq!(normal["current"], heart["current"]);
 }
+
+/// 用真实解码进度验证边界回跳、曲尾竞争、频谱和页面断开后的播放行为
+#[test]
+#[ignore = "由 scripts/test-pipewire.sh --ios 提供隔离的音频输出"]
+fn pipewire_section_repeat_and_spectrum() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::rename(
+        fixtures::tone_file(44100, "loop"),
+        dir.path().join("loop.wav"),
+    )
+    .unwrap();
+    let (host, rx) = launch(dir.path());
+    let song = select_first(&host, &rx, "local", "");
+    let entry = &song["current"]["entryId"];
+    assert_eq!(song["audio"]["sourceSampleRate"], 44100, "{song}");
+    assert_eq!(song["audio"]["sourceChannels"], 2);
+    assert_eq!(song["audio"]["bitRate"], 1411200);
+    assert_eq!(song["audio"]["outputSampleRate"], song["rate"]);
+    assert_eq!(song["audio"]["codec"], "pcm_s16le");
+    send(&host, json!({"type":"fft","enabled":true}));
+    let frame = wait_event(&rx, |e| {
+        e["type"] == "fftData"
+            && e["data"]
+                .as_str()
+                .is_some_and(|s| STANDARD.decode(s).unwrap().iter().any(|v| *v > 0))
+    });
+    let bytes = STANDARD.decode(frame["data"].as_str().unwrap()).unwrap();
+    assert_eq!(bytes.len(), 256);
+    assert_eq!(bytes[..128], bytes[128..]);
+    assert_eq!(frame["generation"], song["generation"]);
+    send(&host, json!({"type":"pause"}));
+    wait_event(&rx, |e| e["playing"] == false);
+    let edit = |action: &str, value: i32| {
+        send(
+            &host,
+            json!({"type":"abLoop","entryId":entry,"action":action,"value":value}),
+        );
+        wait_event(&rx, |e| e["type"] == "state")["abLoop"].clone()
+    };
+    edit("setA", 200);
+    send(
+        &host,
+        json!({"type":"abLoop","entryId":"stale","action":"clearA"}),
+    );
+    assert_eq!(edit("setB", 200)["pointA"], 200);
+    assert_eq!(edit("enable", 0)["enable"], false);
+    edit("setB", 500);
+    assert_eq!(edit("nudgeB", 100)["pointB"], 600);
+    assert_eq!(edit("setB", 1100)["pointB"], 600);
+    assert_eq!(edit("enable", 0)["enable"], true);
+    assert_eq!(edit("clearA", 0)["enable"], false);
+    edit("setA", 200);
+    assert_eq!(edit("enable", 0)["enable"], true);
+    send(&host, json!({"type":"detach"}));
+    send(&host, json!({"type":"play"}));
+    let start = wait_event(&rx, |e| e["playing"] == true);
+    let repeat = |previous: &Value| {
+        wait_event(&rx, |e| {
+            assert_ne!(e["type"], "fftData");
+            e["playing"] == true && e["generation"] != previous["generation"]
+        })
+    };
+    let first = repeat(&start);
+    assert_eq!(first["current"]["entryId"], *entry);
+    assert!(
+        (first["position"].as_f64().unwrap() - 200.0).abs() < 60.0,
+        "{first}"
+    );
+    assert_eq!(edit("setB", 1000)["enable"], true);
+    send(&host, json!({"type":"speed","speed":1.5}));
+    let fast = wait_event(&rx, |e| e["audio"]["speed"] == 1.5);
+    assert_eq!(fast["audio"]["isTempoActive"], true);
+    let end = repeat(&fast);
+    assert_eq!(end["current"]["entryId"], *entry);
+    assert_eq!(end["abLoop"]["enable"], true);
+    assert!(
+        (end["position"].as_f64().unwrap() - 200.0).abs() < 60.0,
+        "{end}"
+    );
+    send(&host, json!({"type":"next"}));
+    let next = wait_event(&rx, |e| {
+        e["playing"] == true && e["generation"] != end["generation"]
+    });
+    assert_eq!(
+        next["abLoop"],
+        json!({"pointA":null,"pointB":null,"enable":false})
+    );
+}

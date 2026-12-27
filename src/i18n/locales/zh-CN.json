@@ -305,6 +305,11 @@
     }
   },
   "mobile": {
+    "visuals": {
+      "title": "背景与频谱",
+      "reduced": "已开启“减弱动态效果”，流体背景和频谱暂时停用",
+      "source": "音源信息"
+    },
     "online": {
       "exitHeart": "退出心动模式",
       "exit": "退出私人 FM",

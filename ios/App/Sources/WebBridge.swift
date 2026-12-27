@@ -74,6 +74,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     weak var web: WKWebView?
     private var page: String?
     private var sentCover: URL?
+    private var sendingSpectrum = false
     private let routePicker = AVRoutePickerView()
     private let selectionFeedback = UISelectionFeedbackGenerator()
     private let root = Bundle.main.resourceURL!.appendingPathComponent("web", isDirectory: true)
@@ -110,7 +111,25 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         let views = ["home", "daily", "detail", "local", "personal", "stats", "external", "downloads", "streaming", "netease", "qqmusic", "kugou", "favorites", "history", "playlist", "queue"]
         var args: [String: Any] = [:]
         switch type {
-        case "storage", "snapshot", "play", "pause", "previous", "next", "favorite", "cancelDownload", "clearCache": break
+        case "snapshot":
+            deliver(["type": "visibility", "active": player.active])
+        case "fft":
+            guard let enabled = body["enabled"] as? Bool else { return }
+            player.spectrum(enabled)
+            return
+        case "abLoop":
+            guard let id = body["entryId"] as? String, id == player.currentID,
+                  let action = body["action"] as? String,
+                  ["setA", "setB", "nudgeA", "nudgeB", "clearA", "clearB", "enable", "disable"].contains(action) else { return }
+            args = ["entryId": id, "action": action]
+            if action == "setA" || action == "setB" {
+                guard let value = body["value"] as? Double, value.isFinite, value >= 0 else { return }
+                args["value"] = value
+            } else if action == "nudgeA" || action == "nudgeB" {
+                guard let delta = body["value"] as? Int, delta == 100 || delta == -100 else { return }
+                args["value"] = delta
+            }
+        case "storage", "play", "pause", "previous", "next", "favorite", "cancelDownload", "clearCache": break
         case "folder": player.showFolder = true; return
         case "download", "cache", "deleteDownload":
             guard let id = body["entryId"] as? String, !id.isEmpty, id.count <= 64 else { return }
@@ -167,6 +186,8 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         case "preference":
             guard let key = body["key"] as? String, let value = body["value"],
                   ["themeMode", "lyricSize", "haptics", "showLyricInBar", "wifiOnly", "cacheLimit", "downloadQuality",
+                   "playerBgType", "playerBgRenderer", "playerBgFps", "playerBgFlowSpeed", "playerBgRenderScale",
+                   "playerBgFreezeOnPause", "playerBgBeat", "enableSpectrum", "spectrumBarWidth", "reverseSpectrum",
                    "lyricEngine", "enableOnlineTTMLLyric", "showTranslation", "showRomanization", "showWordRomanization",
                    "showRuby", "enableBlur", "hidePassedLines", "lyricAlignment", "barLyricMode",
                    "preloadNextTrack", "allowTrialPlay", "skipUnavailable"].contains(key),
@@ -352,11 +373,23 @@ final class WebBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     func deliver(_ event: [String: Any]) {
         guard let page, let web, web.url == index else { return }
         if let request = event["request"] as? String, !request.hasPrefix(page + ":") { return }
+        // 渲染跟不上时直接丢帧，避免旧频谱阻塞状态和操作回执
+        let spectrum = event["type"] as? String == "fftData"
+        if spectrum {
+            guard !sendingSpectrum else { return }
+            sendingSpectrum = true
+        }
         web.callAsyncJavaScript("window.splayerReceive?.(page, event)",
-            arguments: ["page": page, "event": event], in: nil, in: .page, completionHandler: nil)
+            arguments: ["page": page, "event": event], in: nil, in: .page,
+            completionHandler: spectrum ? { [weak self] _ in
+                if self?.page == page { self?.sendingSpectrum = false }
+            } : nil)
     }
 
+    /// 页面销毁后释放高频订阅，保留播放队列和本曲循环
     func detach() {
+        sendingSpectrum = false
+        Player.shared.spectrum(false)
         routePicker.removeFromSuperview()
         page = nil
         sentCover = nil

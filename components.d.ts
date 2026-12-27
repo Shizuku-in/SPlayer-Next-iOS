@@ -12,6 +12,7 @@ export {}
 declare module 'vue' {
   export interface GlobalComponents {
     AbLoopDialog: typeof import('./src/components/modals/AbLoopDialog.vue')['default']
+    AbLoopPanel: typeof import('./src/components/modals/AbLoopPanel.vue')['default']
     AboutSettings: typeof import('./src/components/settings/custom/AboutSettings.vue')['default']
     AiModelConfig: typeof import('./src/components/settings/custom/AiModelConfig.vue')['default']
     AmllDbServerConfig: typeof import('./src/components/settings/custom/AmllDbServerConfig.vue')['default']
@@ -21,6 +22,7 @@ declare module 'vue' {
     AppleLayout: typeof import('./src/components/player/FullPlayer/layouts/apple/AppleLayout.vue')['default']
     ArtistSeparatorsConfig: typeof import('./src/components/settings/custom/ArtistSeparatorsConfig.vue')['default']
     AudioInfoDialog: typeof import('./src/components/modals/AudioInfoDialog.vue')['default']
+    AudioInfoPanel: typeof import('./src/components/modals/AudioInfoPanel.vue')['default']
     AutoCloseDialog: typeof import('./src/components/modals/AutoCloseDialog.vue')['default']
     AutoMixComponents: typeof import('./src/components/settings/custom/AutoMixComponents.vue')['default']
     BackgroundImagePicker: typeof import('./src/components/settings/custom/BackgroundImagePicker.vue')['default']

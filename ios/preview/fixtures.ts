@@ -1,5 +1,11 @@
 import { parseLyric, toTTML } from "lyric-kit";
-import type { MobileCard, MobileTarget, DiscoveryKind, SearchKind } from "@shared/types/mobile";
+import type {
+  MobileEffects,
+  MobileCard,
+  MobileTarget,
+  DiscoveryKind,
+  SearchKind,
+} from "@shared/types/mobile";
 import type { CommentTab, MusicCommentPage } from "@shared/types/comment";
 import type { PersonalFmOptions } from "@shared/types/platform/netease";
 import type { Platform } from "@shared/types/platform";
@@ -37,7 +43,25 @@ export const audio = {
   rate: 48000,
   channels: 2,
   speed: 1,
+  format: { codec: "flac", bitRate: 916000, sourceChannels: 2 },
+  stream: {
+    deviceName: "iPhone",
+    outputSampleRate: 48000,
+    outputBits: 32,
+    outputChannels: 2,
+    sourceSampleRate: 44100,
+    sourceBits: 16,
+    isExclusive: false,
+    isResampling: true,
+    isTempoActive: false,
+    speed: 1,
+    isEqualizerActive: false,
+    isNormalizationActive: false,
+    isLimiterActive: false,
+  },
 };
+let pitch = 0;
+let frameTimer: number | undefined;
 
 /** 页面刷新后重新开始，预览不写入用户资料库 */
 export const host = {
@@ -48,6 +72,27 @@ export const host = {
   sql: () => "[]",
   save: () => undefined,
   discard: () => undefined,
+  /** 离线预览只模拟可视化幅度，真机由引擎的 FFT 回调供数 */
+  fft(enabled: boolean) {
+    clearInterval(frameTimer);
+    if (!enabled) return;
+    frameTimer = window.setInterval(() => {
+      if (!audio.playing || document.hidden) return;
+      const time = performance.now() / 340;
+      const bins = Array.from({ length: 256 }, (_, i) => {
+        const freq = (i % 128) / 128;
+        const wave = Math.sin(time + i * 0.13) + Math.sin(1.4 * time - i * 0.39);
+        return Math.round((96 + 46 * wave) * (1 - freq * 0.75));
+      });
+      host.notify(
+        JSON.stringify({
+          type: "fftData",
+          generation: audio.generation,
+          data: btoa(String.fromCharCode(...bins)),
+        }),
+      );
+    }, 50);
+  },
   stop: () => {
     audio.playing = false;
   },
@@ -97,6 +142,23 @@ const files = new Set<string>();
 const bytes = 4194304;
 /** 用静音时钟代替原生音频设备，队列和进度仍走正式控制器 */
 export async function call(method: string, value: unknown, signal?: AbortSignal) {
+  if (method === "loopBoundary") {
+    const [generation, end] = value as [number, number];
+    return new Promise<boolean>((resolve) => {
+      const token = setTimeout(
+        () => resolve(audio.playing && audio.generation === generation),
+        Math.max(0, end - audio.position) / audio.speed,
+      );
+      signal?.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(token);
+          resolve(false);
+        },
+        { once: true },
+      );
+    });
+  }
   if (method === "delay")
     return new Promise((resolve) => window.setTimeout(() => resolve(null), Number(value)));
   if (method === "lookup") return (value as string[]).filter((k) => files.has(k));
@@ -136,7 +198,8 @@ export async function call(method: string, value: unknown, signal?: AbortSignal)
     audio.position = position;
     const track = tracks[Number(path ?? offline?.split(":").at(-1))];
     audio.duration = track.duration;
-    audio.speed = 1;
+    audio.stream.speed = audio.speed = 1;
+    audio.stream.isTempoActive = !!pitch;
     audio.playing = false;
     return {
       ...audio,
@@ -144,8 +207,22 @@ export async function call(method: string, value: unknown, signal?: AbortSignal)
     };
   }
   if (method === "play") audio.playing = true;
-  if (method === "seek") audio.position = Number(value);
-  if (method === "speed") audio.speed = Number(value);
+  if (method === "seek") {
+    audio.generation++;
+    audio.position = Number(value);
+  }
+  if (method === "effects") {
+    const effects = value as MobileEffects;
+    audio.stream.isEqualizerActive = effects.enabled;
+    audio.stream.isNormalizationActive = effects.normalization;
+    pitch = effects.pitch;
+  }
+  if (method === "speed") audio.stream.speed = audio.speed = Number(value);
+  audio.stream.isTempoActive = !!pitch || audio.speed !== 1;
+  audio.stream.isLimiterActive =
+    audio.stream.isTempoActive ||
+    audio.stream.isEqualizerActive ||
+    audio.stream.isNormalizationActive;
   return { ...audio };
 }
 

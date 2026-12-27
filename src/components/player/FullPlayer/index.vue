@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import type { Component } from "vue";
+import { useMediaStore } from "@/stores/media";
+import type { TitaniumRendererOptions } from "@applemusic-like-lyrics/core";
 import type { PlayerLayout } from "@/types/settings";
 import { useStatusStore } from "@/stores/status";
 import { useSettingsStore } from "@/stores/settings";
@@ -19,9 +21,21 @@ const LAYOUTS: Record<PlayerLayout, Component> = {
   apple: AppleLayout,
 };
 
+const media = useMediaStore();
 const status = useStatusStore();
 const settings = useSettingsStore();
 const { isPlaying, isPlayerExpanded } = storeToRefs(status);
+
+/** Titanium 渲染器选项，由设置面板驱动 */
+const titaniumOptions = computed<Partial<TitaniumRendererOptions>>(() => ({
+  paletteAlgorithm: settings.player.playerBgTitaniumPaletteAlgorithm,
+  grain: settings.player.playerBgTitaniumGrain,
+  sparkle: settings.player.playerBgTitaniumSparkle,
+  sheen: settings.player.playerBgTitaniumSheen,
+  metalness: settings.player.playerBgTitaniumMetalness,
+  crestShiftMs: settings.player.playerBgTitaniumCrestShiftMs,
+  dithering: settings.player.playerBgTitaniumDithering,
+}));
 
 const lyricMounted = ref(false);
 const lyricReady = ref(false);
@@ -171,10 +185,22 @@ provide(fullPlayerContextKey, {
         @mousemove="onMainMove"
         @mouseleave="onPlayerMouseLeave"
       >
-        <PlayerBackground :visible="playerVisible" :active="visualizerMounted" />
+        <PlayerBackground
+          :visible="playerVisible"
+          :active="visualizerMounted"
+          :expanded="isPlayerExpanded"
+          :playing="isPlaying"
+          :has-lyric="media.parsedLyric.length > 0"
+          :cover="media.track?.cover"
+          :player="settings.player"
+          :titanium-options="titaniumOptions"
+        />
         <BottomSpectrum
           v-if="isPlayerExpanded && visualizerMounted && settings.player.enableSpectrum"
           :show="isPlaying && immersive"
+          :playing="isPlaying"
+          :bar-width="settings.player.spectrumBarWidth"
+          :reverse="settings.player.reverseSpectrum"
         />
         <component :is="LAYOUTS[layout]" />
       </div>

@@ -13,6 +13,12 @@ const native = (
 /** 主页面先监听、再取得完整快照，每次重建都创建独立会话 */
 export const api = Object.freeze({
   system: { platform: "ios" as const },
+  player: {
+    /** 与桌面频谱和流体背景共用采集引用计数 */
+    setFftEnabled(enabled: boolean) {
+      api.send({ type: "fft", enabled });
+    },
+  },
   /** 页面无权直接访问原生宿主方法 */
   send(command: MobileCommand) {
     native?.postMessage({ ...command, page });

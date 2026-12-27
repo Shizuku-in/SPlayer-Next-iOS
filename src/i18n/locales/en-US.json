@@ -305,6 +305,11 @@
     }
   },
   "mobile": {
+    "visuals": {
+      "title": "Background and spectrum",
+      "reduced": "Reduce Motion is on. Animated backgrounds and the spectrum are paused.",
+      "source": "Audio source"
+    },
     "online": {
       "exitHeart": "Exit Heart Mode",
       "exit": "Exit Personal FM",

@@ -207,9 +207,19 @@ fn run(config: Config, tx: mpsc::Sender<Message>, rx: mpsc::Receiver<Message>) -
         .build()?;
     let player = Playback::new()?;
     let events = tx.clone();
+    let spectrum = config.notify.clone();
     player.on_event(Arc::new(move |event, generation| {
         let mut failure = None;
         let (kind, ms) = match event {
+            PlayerEvent::FftData { ldata, rdata } => {
+                // 双声道各 128 个幅度，量化后直达前台，跳过业务脚本和状态队列
+                let mut frame = [0; 256];
+                for (byte, amplitude) in frame.iter_mut().zip(ldata.iter().chain(&rdata)) {
+                    *byte = (amplitude * 255.0).round() as u8;
+                }
+                spectrum(&json!({"type":"fftData","generation":generation,"data":STANDARD.encode(frame)}).to_string());
+                return;
+            }
             PlayerEvent::Ended => ("ended", 0.0),
             PlayerEvent::Position { position, .. } => ("position", position * 1000.0),
             PlayerEvent::OutputStalled | PlayerEvent::OutputFailed => ("failure", 0.0),
@@ -257,6 +267,15 @@ fn run(config: Config, tx: mpsc::Sender<Message>, rx: mpsc::Receiver<Message>) -
         host.set(
             "notify",
             Func::from(move |value: String| (config.notify)(&value)),
+        )?;
+        let audio = player.clone();
+        host.set(
+            "fft",
+            Func::from(move |enabled: bool| {
+                if audio.fft_enabled() != enabled {
+                    audio.set_fft_enabled(enabled);
+                }
+            }),
         )?;
         let audio = player.clone();
         host.set("pause", Func::from(move || audio.pause_immediately()))?;

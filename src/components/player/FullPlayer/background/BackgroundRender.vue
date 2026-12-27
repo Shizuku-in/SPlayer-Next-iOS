@@ -19,8 +19,8 @@ const RENDERER_MAP: Record<PlayerBgRenderer, new (canvas: HTMLCanvasElement) => 
 };
 
 export interface BackgroundRenderProps {
-  /** 专辑封面资源 URL */
-  album?: string;
+  /** 专辑封面地址或已解码的取色图 */
+  album?: string | HTMLImageElement;
   /** 是否处于播放状态，默认为 true */
   playing?: boolean;
   /** 动画流动速度，默认为 2 */
@@ -175,7 +175,7 @@ const stopFftCapture = () => {
  * 按播放状态与跳动开关同步 FFT 采集
  */
 const syncFftCapture = () => {
-  if (visibility.value === "visible" && props.playing && props.enableBeat) {
+  if (bgRenderRef.value && visibility.value === "visible" && props.playing && props.enableBeat) {
     startFftCapture();
   } else {
     stopFftCapture();
@@ -200,7 +200,22 @@ const initRenderer = () => {
   if (!wrapperRef.value) return;
 
   const RendererClass = getRendererClass();
-  bgRenderRef.value = CoreBackgroundRender.new(RendererClass);
+  // 在同一画布上检查内置引擎需要的上下文，避免 WebGL 不可用时留下半初始化的绘制循环
+  const canvas = document.createElement("canvas");
+  if (!props.renderer) {
+    const attributes: WebGLContextAttributes =
+      RendererClass === MeshGradientRenderer
+        ? { antialias: true }
+        : {
+            alpha: false,
+            antialias: false,
+            depth: false,
+            stencil: false,
+            powerPreference: "low-power",
+          };
+    if (!canvas.getContext("webgl", attributes)) return;
+  }
+  bgRenderRef.value = new CoreBackgroundRender(new RendererClass(canvas), canvas);
 
   const el = bgRenderRef.value.getElement();
   el.style.width = "100%";

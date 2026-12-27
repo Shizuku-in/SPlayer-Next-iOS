@@ -419,26 +419,13 @@ nav button:not(.active) {
   padding: var(--top) max(22px, 6vw) var(--bottom);
   z-index: 1;
 }
-/* 只合成一层取色小样，复用桌面模糊模式的缩放、饱和度与遮罩 */
-.backdrop {
-  position: absolute;
-  inset: 0;
-  z-index: -2;
-  pointer-events: none;
-  transform: scale(1.5);
-  filter: blur(45px) saturate(1.2);
-}
-.full::after {
-  content: "";
-  position: absolute;
-  inset: 0;
+/* 频谱位于控件下层，留出安全区上方图标的对比度 */
+.full .mobile-spectrum {
   z-index: -1;
-  pointer-events: none;
-  background: rgb(0 0 0 / 0.5);
 }
-.backdrop img.fade-enter-active,
-.backdrop img.fade-leave-active {
-  transition-timing-function: ease-in-out;
+.mobile-spectrum canvas {
+  max-height: calc(var(--bottom) + 12px);
+  opacity: 0.6;
 }
 .full .bar {
   padding: 0 12px;
@@ -488,8 +475,7 @@ nav button:not(.active) {
   }
 }
 .sleeve img,
-.mini-cover img,
-.backdrop img {
+.mini-cover img {
   --fade-duration: 500ms;
   position: absolute;
   inset: 0;
@@ -525,6 +511,11 @@ nav button:not(.active) {
   line-height: 1;
   color: var(--dim);
   white-space: nowrap;
+}
+.tags button {
+  min-width: 0;
+  margin-block: -10px;
+  font: inherit;
 }
 .tags span {
   overflow: hidden;
@@ -720,6 +711,7 @@ nav button:not(.active) {
     font-size: 11px;
   }
   .tags span {
+    line-height: 14px;
     padding: 4px;
   }
   .details .label b {
@@ -999,8 +991,10 @@ nav button,
   .full .s-icon-swap {
     transition: opacity 150ms ease;
   }
+  .full .bg-blur-wrap .bg-img {
+    transition-duration: 150ms;
+  }
   .sleeve img,
-  .backdrop img,
   .mini-cover img,
   .lyrics {
     --fade-duration: 150ms;
